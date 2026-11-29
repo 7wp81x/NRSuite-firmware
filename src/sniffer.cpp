@@ -1,4 +1,5 @@
 #include "sniffer.h"
+#include "remote_handshake_capture.h"
 
 #include <esp_heap_caps.h>
 
@@ -105,6 +106,35 @@ bool Sniffer::startClientHop(uint16_t intervalMs, bool include5ghz) {
     return startHopInternal(intervalMs, true, include5ghz);
 }
 
+bool Sniffer::startRemoteCaptureFixed(uint8_t channel, bool include5ghz) {
+    if (!isValidChannel(channel, include5ghz)) return false;
+
+    // Remote Evil Twin capture consumes frames through its own queue/worker.
+    // Do not allocate the USB PCAP and client-event queues in this mode; on
+    // no-PSRAM S3 builds they cost roughly 11 KiB of internal heap.
+    _clientOnly = false;
+    _dnsOnly = false;
+    _remoteCaptureOnly = true;
+    _include5ghz = include5ghz;
+
+    wifi_promiscuous_filter_t filter;
+    filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+    esp_wifi_set_promiscuous_filter(&filter);
+    esp_wifi_set_promiscuous_rx_cb(&Sniffer::promiscuousCb);
+    if (esp_wifi_set_promiscuous(true) != ESP_OK) {
+        _remoteCaptureOnly = false;
+        _active = false;
+        return false;
+    }
+    esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+
+    _channel = channel;
+    _hopMode = false;
+    _active = true;
+    _stats = SniffStats{};
+    return true;
+}
+
 bool Sniffer::startDnsHijack(uint8_t channel, bool include5ghz) {
     if (!isValidChannel(channel, include5ghz)) return false;
 
@@ -113,6 +143,7 @@ bool Sniffer::startDnsHijack(uint8_t channel, bool include5ghz) {
     // here and cost several KiB of heap on the S2/C3-class targets.
     _clientOnly = false;
     _dnsOnly = true;
+    _remoteCaptureOnly = false;
     _include5ghz = include5ghz;
     _hopMode = false;
 
@@ -207,6 +238,7 @@ bool Sniffer::ensureCaptureQueues() {
 bool Sniffer::startFixedInternal(uint8_t channel, bool clientOnly, bool include5ghz) {
     if (!isValidChannel(channel, include5ghz)) return false;
     _dnsOnly = false;
+    _remoteCaptureOnly = false;
     if (!ensureCaptureQueues()) return false;
     _clientOnly = clientOnly;
     _include5ghz = include5ghz;
@@ -253,6 +285,7 @@ void Sniffer::stop() {
     _hopMode = false;
     _clientOnly = false;
     _dnsOnly = false;
+    _remoteCaptureOnly = false;
     _dnsHijackEnabled = false;
 }
 
@@ -489,11 +522,19 @@ void Sniffer::handlePacket(wifi_promiscuous_pkt_t* pkt) {
     f.cap_len = (onAirLen < SNIFF_SNAPLEN) ? onAirLen : SNIFF_SNAPLEN;
     f.channel = pkt->rx_ctrl.channel;
     f.rssi = pkt->rx_ctrl.rssi;
+    f.timestampMs = millis();
     memcpy(f.data, pkt->payload, f.cap_len);
 
-    if (xQueueSend(_queue, &f, 0) != pdTRUE) {
-        _stats.dropped++;
+    if (!_remoteCaptureOnly) {
+        if (!_queue || xQueueSend(_queue, &f, 0) != pdTRUE) {
+            _stats.dropped++;
+        }
     }
+
+    // Remote Evil Twin persistence is independent of the USB PCAP queue.
+    // The callback only enqueues candidate frames; a worker task handles
+    // parsing and flash writes.
+    remoteHandshakeCapture.submitFrame(f);
 
     // Association events
     if (isAssociationRequest(pkt)) {

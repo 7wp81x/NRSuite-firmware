@@ -1,8 +1,8 @@
 #include "pin_bruteforce.h"
 
 #include <Preferences.h>
+#include "storage_fs.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-#include <FFat.h>
 #include "UsbHID.h"
 #else
 #include <SPIFFS.h>
@@ -15,7 +15,7 @@ constexpr const char* PIN_WORDLIST_PATH = "/pin_wordlist.txt";
 
 bool pinFsBegin(bool format) {
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    return FFat.begin(format, "/ffat", 10, "msc_ffat");
+    return StorageFs::instance().begin(format);
 #else
     return SPIFFS.begin(format);
 #endif
@@ -23,16 +23,18 @@ bool pinFsBegin(bool format) {
 
 void pinFsEnd() {
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    FFat.end();
+    StorageFs::instance().end();
 #else
     SPIFFS.end();
 #endif
 }
 
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-#define PIN_FS_OPEN(path, mode) FFat.open((path), (mode))
+#define PIN_FS_OPEN(path, mode) StorageFs::instance().fs().open((path), (mode))
+#define PIN_FS_OBJ StorageFs::instance().fs()
 #else
 #define PIN_FS_OPEN(path, mode) SPIFFS.open((path), (mode))
+#define PIN_FS_OBJ SPIFFS
 #endif
 
 char pinFsSeparator() {
@@ -962,6 +964,8 @@ void PinBruteforce::resetWordlistUpload() {
 }
 
 bool PinBruteforce::readWordlistFile(String& out) {
+    StorageGuard guard;
+    if (!guard.locked()) return false;
     if (!pinFsBegin(false)) return false;
     File file = PIN_FS_OPEN(_wordlistFile.c_str(), FILE_READ);
     if (!file) {
@@ -977,6 +981,8 @@ bool PinBruteforce::readWordlistFile(String& out) {
 }
 
 bool PinBruteforce::writeWordlistFile(const String& content) {
+    StorageGuard guard;
+    if (!guard.locked()) return false;
     // Never format the shared FAT/FFat volume just to write a wordlist.
     if (!pinFsBegin(false)) return false;
     File file = PIN_FS_OPEN(_wordlistFile.c_str(), FILE_WRITE);
@@ -991,23 +997,18 @@ bool PinBruteforce::writeWordlistFile(const String& content) {
 }
 
 bool PinBruteforce::wordlistFileExists() {
+    StorageGuard guard;
+    if (!guard.locked()) return false;
     if (!pinFsBegin(false)) return false;
-    bool exists = false;
-#if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    exists = FFat.exists(_wordlistFile.c_str());
-#else
-    exists = SPIFFS.exists(_wordlistFile.c_str());
-#endif
+    bool exists = PIN_FS_OBJ.exists(_wordlistFile.c_str());
     pinFsEnd();
     return exists;
 }
 
 void PinBruteforce::removeWordlistFile() {
+    StorageGuard guard;
+    if (!guard.locked()) return;
     if (!pinFsBegin(false)) return;
-#if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    FFat.remove(_wordlistFile.c_str());
-#else
-    SPIFFS.remove(_wordlistFile.c_str());
-#endif
+    PIN_FS_OBJ.remove(_wordlistFile.c_str());
     pinFsEnd();
 }

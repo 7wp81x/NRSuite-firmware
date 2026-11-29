@@ -5,7 +5,7 @@
 [![Build: PlatformIO](https://img.shields.io/badge/build-PlatformIO-FF7F00?logo=platformio&logoColor=white)](https://platformio.org/)
 [![Documentation](https://img.shields.io/badge/docs-NRSuite--Docs-3DDC84?logo=readthedocs&logoColor=white)](https://7wp81x.github.io/NRSuite-Docs/)
 [![Status: Stable](https://img.shields.io/badge/status-1.0.0-brightgreen.svg)](../../releases)
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/nnU9QSX5UZ)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/xzrPDEWSBN)
 
 **ESP32 firmware for the NRSuite security research toolkit.**
 
@@ -59,7 +59,7 @@ Prefer flashing from your phone? Use the built-in flasher in the [NRSuite Androi
 
 Join the NRSuite Discord server for setup help, build showcases, release news, and development discussion:
 
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/nnU9QSX5UZ)
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/xzrPDEWSBN)
 
 Use `#support` for help, `#showcase` for builds, and `#github` for repo/code discussion.
 

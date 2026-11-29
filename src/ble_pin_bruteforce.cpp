@@ -4,10 +4,9 @@
 
 #include <Preferences.h>
 #include "ble_hid.h"
+#include "storage_fs.h"
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-#include <FFat.h>
-#else
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
 #include <SPIFFS.h>
 #endif
 
@@ -18,7 +17,7 @@ constexpr const char* BLE_PIN_WORDLIST_PATH = "/pin_wordlist.txt";
 
 bool blePinFsBegin(bool format) {
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    return FFat.begin(format, "/ffat", 10, "msc_ffat");
+    return StorageFs::instance().begin(format);
 #else
     return SPIFFS.begin(format);
 #endif
@@ -26,16 +25,18 @@ bool blePinFsBegin(bool format) {
 
 void blePinFsEnd() {
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    FFat.end();
+    StorageFs::instance().end();
 #else
     SPIFFS.end();
 #endif
 }
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-#define BLE_PIN_FS_OPEN(path, mode) FFat.open((path), (mode))
+#define BLE_PIN_FS_OPEN(path, mode) StorageFs::instance().fs().open((path), (mode))
+#define BLE_PIN_FS_OBJ StorageFs::instance().fs()
 #else
 #define BLE_PIN_FS_OPEN(path, mode) SPIFFS.open((path), (mode))
+#define BLE_PIN_FS_OBJ SPIFFS
 #endif
 
 int blePinCharIndex(const String& chars, char c) {
@@ -1064,6 +1065,8 @@ void BlePinBruteforce::clearPersistedSession() {
 }
 
 bool BlePinBruteforce::readWordlistFile(String& out) {
+    StorageGuard guard;
+    if (!guard.locked()) return false;
     if (!blePinFsBegin(false)) return false;
     File file = BLE_PIN_FS_OPEN(_wordlistFile.c_str(), FILE_READ);
     if (!file) {
@@ -1079,24 +1082,19 @@ bool BlePinBruteforce::readWordlistFile(String& out) {
 }
 
 bool BlePinBruteforce::wordlistFileExists() {
+    StorageGuard guard;
+    if (!guard.locked()) return false;
     if (!blePinFsBegin(false)) return false;
-    bool exists = false;
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-    exists = FFat.exists(_wordlistFile.c_str());
-#else
-    exists = SPIFFS.exists(_wordlistFile.c_str());
-#endif
+    bool exists = BLE_PIN_FS_OBJ.exists(_wordlistFile.c_str());
     blePinFsEnd();
     return exists;
 }
 
 void BlePinBruteforce::removeWordlistFile() {
+    StorageGuard guard;
+    if (!guard.locked()) return;
     if (!blePinFsBegin(false)) return;
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-    FFat.remove(_wordlistFile.c_str());
-#else
-    SPIFFS.remove(_wordlistFile.c_str());
-#endif
+    BLE_PIN_FS_OBJ.remove(_wordlistFile.c_str());
     blePinFsEnd();
 }
 

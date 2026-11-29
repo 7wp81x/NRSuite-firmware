@@ -18,6 +18,10 @@
 #include "ld2450.h"
 #include "ir_remote.h"
 #include "pn532_nfc.h"
+#include "network_mode.h"
+#include "remote_scan.h"
+#include "remote_handshake_capture.h"
+#include "wifi_scan_utils.h"
 #include "wps_pixie.h"
 #include "wps_lock_detector.h"
 #include "wps_attempt_detector.h"
@@ -103,6 +107,7 @@ MeshManager    mesh;
 Ld2450         ld2450;
 IrRemote       irRemote;
 Pn532Nfc       pn532Nfc;
+NetworkModeManager networkMode;
 WpsPixieManager wpsPixie;
 WpsLockDetector wpsLockDetector;
 WpsAttemptDetector wpsAttemptDetector;
@@ -410,6 +415,19 @@ static bool scanResultLooksLow(uint16_t count) {
     return count < lowThreshold;
 }
 
+static void emitScanDiag(BridgeProtocol& proto, const char* stage,
+                         const char* error, int count, WifiBandMode bandMode) {
+    JsonDocument event;
+    event["stage"] = stage;
+    event["error"] = error ? error : "";
+    event["count"] = count;
+    event["band"] = wifiBandModeName(bandMode);
+    event["wifi_mode"] = static_cast<int>(WiFi.getMode());
+    event["channel"] = WiFi.channel();
+    event["heap"] = ESP.getFreeHeap();
+    proto.sendEvent("network_diag", event);
+}
+
 static void finishWifiScan(bool stopScan) {
     if (stopScan) esp_wifi_scan_stop();
     g_wifiScanInProgress = false;
@@ -423,7 +441,8 @@ static int idf_scan_networks(
     BridgeProtocol& proto,
     WifiBandMode bandMode,
     uint32_t settleMs,
-    uint16_t dwellMs
+    uint16_t dwellMs,
+    bool preserveAp
 ) {
     (void)proto;
 
@@ -449,6 +468,13 @@ static int idf_scan_networks(
         }
         delay(80);
     #endif
+
+    String preflightError;
+    if (!wifiScanPreflight(preserveAp, preflightError)) {
+        emitScanDiag(proto, "scan_preflight_failed", preflightError.c_str(), -1, bandMode);
+        finishWifiScan(false);
+        return -1;
+    }
 
     settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
     const uint32_t sinceLastScanMs = millis() - g_lastWifiScanEndMs;
@@ -492,6 +518,11 @@ static int idf_scan_networks(
     cfg.channel_bitmap.ghz_2_channels = bitmap2g;
     cfg.channel_bitmap.ghz_5_channels = bitmap5g;
 
+    wifi_scan_config_t fallbackCfg = cfg;
+    fallbackCfg.channel_bitmap.ghz_2_channels = 0;
+    fallbackCfg.channel_bitmap.ghz_5_channels = 0;
+    bool usingFallbackCfg = false;
+
     NRSUITE_DEBUG_PRINTF(
         "SCAN_WIFI: band=%s bitmap2g=0x%04X bitmap5g=0x%08X type=%s "
         "settle_ms=%lu dwell_ms=%u active=%u-%u passive=%u\n",
@@ -514,7 +545,21 @@ static int idf_scan_networks(
         const uint32_t startedAt = millis();
         NRSUITE_DEBUG_PRINTF("SCAN_WIFI: esp_wifi_scan_start attempt %u/%u\n",
                       (unsigned)attempt, (unsigned)WIFI_SCAN_MAX_ATTEMPTS);
-        esp_err_t err = esp_wifi_scan_start(&cfg, true);
+        wifi_scan_config_t* activeCfg = usingFallbackCfg ? &fallbackCfg : &cfg;
+        esp_err_t err = esp_wifi_scan_start(activeCfg, true);
+        if (err != ESP_OK && !usingFallbackCfg) {
+            NRSUITE_DEBUG_PRINTF(
+                "SCAN_WIFI: bitmap scan failed: %s (%d); retrying without channel bitmap\n",
+                esp_err_to_name(err),
+                (int)err
+            );
+            emitScanDiag(proto, "scan_retry_plain", esp_err_to_name(err), -1, bandMode);
+            usingFallbackCfg = true;
+            esp_wifi_scan_stop();
+            delay(250);
+            activeCfg = &fallbackCfg;
+            err = esp_wifi_scan_start(activeCfg, true);
+        }
         if (err != ESP_OK) {
             NRSUITE_DEBUG_PRINTF(
                 "SCAN_WIFI: esp_wifi_scan_start attempt %u failed: %s (%d)\n",
@@ -522,12 +567,14 @@ static int idf_scan_networks(
                 esp_err_to_name(err),
                 (int)err
             );
-            if (attempt < WIFI_SCAN_MAX_ATTEMPTS &&
-                (err == ESP_ERR_WIFI_STATE || err == ESP_ERR_WIFI_NOT_STARTED)) {
+            if (attempt < WIFI_SCAN_MAX_ATTEMPTS) {
+                String retryError;
+                wifiScanPreflight(preserveAp, retryError);
                 esp_wifi_scan_stop();
                 delay(settleMs);
                 continue;
             }
+            emitScanDiag(proto, "scan_start_failed", esp_err_to_name(err), -1, bandMode);
             finishWifiScan(false);
             return -1;
         }
@@ -573,11 +620,97 @@ static int idf_scan_networks(
             g_lastWifiScanGoodCount = count;
             g_lastWifiScanGoodMs = millis();
         }
+        emitScanDiag(proto, "scan_complete", nullptr, (int)count, bandMode);
         return (int)count;
     }
 
     finishWifiScan(false);
     return -1;
+}
+
+static const char* authModeStr(wifi_auth_mode_t mode);
+
+namespace {
+uint32_t g_remoteWifiScanId = 0;
+size_t g_remoteWifiScanCount = 0;
+}
+
+bool runRemoteWifiScan(uint32_t settleMs, uint16_t dwellMs,
+                       uint32_t& scanId, size_t& resultCount, String& error) {
+    if (g_wifiScanInProgress) {
+        error = "scan_in_progress";
+        return false;
+    }
+
+    WifiBandMode bandMode = WifiBandMode::BAND_2G;
+    String bandError;
+    if (!configureWifiBand("2g", bandMode, bandError, false)) {
+        error = bandError;
+        return false;
+    }
+
+    settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
+    dwellMs = constrain(dwellMs, WIFI_SCAN_MIN_DWELL_MS, WIFI_SCAN_MAX_DWELL_MS);
+    const int n = idf_scan_networks(proto, bandMode, settleMs, dwellMs, true);
+    if (n == -2) {
+        error = "scan_in_progress";
+        return false;
+    }
+    if (n < 0) {
+        error = "scan_failed";
+        return false;
+    }
+
+    scanId = g_nextScanId++;
+    scanResults.begin(ScanResultStore::Kind::Wifi, scanId);
+    size_t stored = 0;
+    if (n > 0) {
+        uint16_t count = static_cast<uint16_t>(n);
+        wifi_ap_record_t* records = static_cast<wifi_ap_record_t*>(
+            malloc(count * sizeof(wifi_ap_record_t)));
+        if (records) {
+            esp_err_t recordsErr = esp_wifi_scan_get_ap_records(&count, records);
+            if (recordsErr == ESP_OK) {
+                for (int i = 0; i < count; ++i) {
+                    if (records[i].primary >= 36) continue;
+                    ScanResultStore::Record result;
+                    memcpy(result.ssid, records[i].ssid, sizeof(result.ssid));
+                    result.ssid[sizeof(result.ssid) - 1] = '\0';
+                    memcpy(result.bssid, records[i].bssid, sizeof(result.bssid));
+                    result.channel = records[i].primary;
+                    result.rssi = records[i].rssi;
+                    strncpy(result.security, authModeStr(records[i].authmode),
+                            sizeof(result.security) - 1);
+                    result.band = 0;
+                    result.lastSeenMs = millis();
+                    if (scanResults.add(result)) ++stored;
+                }
+            }
+            free(records);
+        }
+    }
+    finishWifiScan(true);
+    g_remoteWifiScanId = scanId;
+    g_remoteWifiScanCount = stored;
+    resultCount = stored;
+    return true;
+}
+
+uint32_t remoteWifiScanId() {
+    return g_remoteWifiScanId;
+}
+
+size_t remoteWifiScanCount() {
+    return g_remoteWifiScanCount;
+}
+
+size_t appendRemoteWifiScanResults(JsonArray& out, size_t offset, size_t limit,
+                                   size_t& nextOffset) {
+    if (g_remoteWifiScanId == 0 || !scanResults.matches(g_remoteWifiScanId)) {
+        nextOffset = offset;
+        return 0;
+    }
+    return scanResults.appendResults(out, offset, limit, nextOffset);
 }
 
 static bool parseMac(const char* str, uint8_t out[6]) {
@@ -1036,6 +1169,7 @@ static void stopRadioModules() {
     #if NRSUITE_ENABLE_PORTAL
     portal.stop();
     #endif
+    networkMode.stop(false);
     wpsPixie.stop();
     wpsAttemptDetector.stop();
     esp_wifi_set_promiscuous(false);
@@ -1643,7 +1777,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         resp["transport"] = proto.activeTransportName();
         resp["chip"]      = CHIP_NAME;
         resp["proto"]       = 1;
-        resp["proto_minor"] = 2;
+        resp["proto_minor"] = 4;
         resp["fw"]          = FW_VERSION;
         resp["device_id"] = getDeviceId();
         char countryCode[4] = {0};
@@ -1676,6 +1810,10 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         features.add("portal_html_offset");
         features.add("html_diag");
         #endif
+        features.add("network_mode");
+        features.add("http_api");
+        features.add("network_mode_sta");
+        features.add("http_api_network_stop");
         features.add("reboot");
         features.add("stop_all");
         features.add("wps");
@@ -1727,6 +1865,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         #else
         resp["portal"]   = false;
         #endif
+        networkMode.appendStatus(resp);
         resp["beacon"]   = beacon.active();
         resp["deauth_detector"] = deauthDetector.active();
         resp["hidden_ap"] = hiddenApDetector.active();
@@ -1821,6 +1960,86 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
     else if (strcmp(cmd, "STOP_ALL") == 0) {
         stopAllModules();
         proto.sendResp(id, true, "all modules stopped");
+    }
+
+    // ── NETWORK MODE / REMOTE API ─────────────────────────────────────────
+    else if (strcmp(cmd, "NETWORK_MODE_STATUS") == 0) {
+        JsonDocument resp;
+        resp["ok"] = true;
+        networkMode.appendStatus(resp);
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "NETWORK_MODE_START") == 0) {
+        radioIdle();
+        const char* mode = doc["args"]["mode"] | "ap";
+        const char* ssid = doc["args"]["ssid"] | "";
+        const char* password = doc["args"]["password"] | "";
+        const int channel = doc["args"]["channel"] | 6;
+        const bool hidden = doc["args"]["hidden"] | false;
+        // Web Mode is persistent by design. An explicit NETWORK_MODE_STOP
+        // clears the boot flag; start always re-arms it.
+        const bool autoStart = true;
+        String error;
+        bool ok = false;
+        if (strcmp(mode, "ap") == 0) {
+            ok = networkMode.startAccessPoint(
+                ssid, password, (uint8_t)channel, hidden, autoStart, error);
+        } else if (strcmp(mode, "sta") == 0) {
+            ok = networkMode.startStation(ssid, password, autoStart, error);
+        } else {
+            error = "invalid_mode";
+        }
+        JsonDocument resp;
+        resp["ok"] = ok;
+        if (!ok) resp["error"] = error;
+        networkMode.appendStatus(resp);
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "NETWORK_MODE_STOP") == 0) {
+        networkMode.stop(true);
+        JsonDocument resp;
+        resp["ok"] = true;
+        networkMode.appendStatus(resp);
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "NETWORK_API_KEY_ROTATE") == 0) {
+        String token;
+        String keyId;
+        String error;
+        const bool ok = networkMode.rotateApiKey(token, keyId, error);
+        JsonDocument resp;
+        resp["ok"] = ok;
+        if (!ok) {
+            resp["error"] = error;
+        } else {
+            // Returned exactly once over the trusted USB transport. Never log
+            // this value or include it in generic STATUS output.
+            resp["api_key"] = token;
+            resp["key_id"] = keyId;
+        }
+        networkMode.appendStatus(resp);
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "NETWORK_API_KEY_CLEAR") == 0) {
+        const bool ok = networkMode.clearApiKey();
+        JsonDocument resp;
+        resp["ok"] = ok;
+        networkMode.appendStatus(resp);
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
     }
 
     // ── PN532 NFC / RFID ──────────────────────────────────────────────────
@@ -2135,12 +2354,13 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
         uint16_t dwellMs = doc["args"]["dwell_ms"] | WIFI_SCAN_DEFAULT_DWELL_MS;
         dwellMs = constrain(dwellMs, WIFI_SCAN_MIN_DWELL_MS, WIFI_SCAN_MAX_DWELL_MS);
-        int n = idf_scan_networks(proto, bandMode, settleMs, dwellMs);
+        int n = idf_scan_networks(proto, bandMode, settleMs, dwellMs, false);
         if (n == -2) {
             proto.sendResp(id, false, "scan already in progress");
             return;
         }
         if (n < 0) {
+            emitScanDiag(proto, "scan_failed", "scan_failed", n, bandMode);
             proto.sendResp(id, false, "scan failed");
             return;
         }
@@ -2947,6 +3167,18 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 #if NRSUITE_ENABLE_PORTAL
     // ── CAPTIVE PORTAL ────────────────────────────────────────────────────
     else if (strcmp(cmd, "START_PORTAL") == 0) {
+        // USB-controlled portal sessions do not expose the remote capture API.
+        portal.setApiCaptureEnabled(false);
+        remoteHandshakeCapture.stop();
+        if (!portal.isHtmlReady()) {
+            JsonDocument resp;
+            resp["ok"] = false;
+            resp["error"] = "html_not_ready";
+            resp["msg"] = "portal HTML must be uploaded before starting";
+            String json; serializeJson(resp, json);
+            proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+            return;
+        }
         radioIdle();  // stop sniff / beacon / prior portal before starting
 
         const char* band = doc["args"]["band"] | "auto";
@@ -2987,6 +3219,9 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* bssidStr = doc["args"]["bssid"] | "";
         const bool showNotice = doc["args"]["show_notice"] | true;
         const bool dnsHijackEnabled = doc["args"]["dns_hijack"] | true;
+        const uint16_t idleKickSeconds = portal_visitor::normalizeIdleKickSeconds(
+            doc["args"]["idle_kick_seconds"] | portal_visitor::kDefaultIdleKickSeconds
+        );
 
         uint8_t targetBssid[6] = {0};
         bool hasTarget = parseMac(bssidStr, targetBssid);
@@ -2998,7 +3233,8 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             hasTarget ? targetBssid : nullptr,
             showNotice,
             &portalError,
-            dnsHijackEnabled
+            dnsHijackEnabled,
+            idleKickSeconds
         );
         if (started) {
             JsonDocument resp;
@@ -3008,13 +3244,17 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             resp["capture_target"] = portal.hasCaptureTarget();
             resp["dns_up"] = portal.isDnsActive();
             resp["clients"] = portal.stationCount();
+            portal.appendVisitorStatus(resp);
             String json; serializeJson(resp, json);
             proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
         } else {
             const bool captureFailure = portalError.indexOf("capture") >= 0;
+            const bool htmlFailure = portalError.indexOf("HTML") >= 0;
             JsonDocument resp;
             resp["ok"] = false;
-            resp["error"] = captureFailure ? "capture_start_failed" : "softap_start_failed";
+            resp["error"] = htmlFailure
+                ? "html_not_ready"
+                : (captureFailure ? "capture_start_failed" : "softap_start_failed");
             resp["msg"] = portalError.length() ? portalError : "softAP failed";
             resp["channel"] = channel;
             appendAllowedWifiChannels(resp);
@@ -3126,6 +3366,32 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         resp["capture_target"] = portal.hasCaptureTarget();
         resp["dns_up"] = portal.isDnsActive();
         resp["clients"] = portal.stationCount();
+        portal.appendVisitorStatus(resp);
+        String json; serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "PORTAL_VISITORS") == 0) {
+        JsonDocument resp;
+        resp["ok"] = true;
+        resp["running"] = portal.isRunning();
+        portal.appendVisitorStatus(resp);
+        JsonArray visitors = resp["visitors"].to<JsonArray>();
+        portal.appendVisitors(visitors);
+        String json; serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
+    }
+
+    else if (strcmp(cmd, "PORTAL_VISITOR_KICK") == 0) {
+        const char* macText = doc["args"]["mac"] | "";
+        const char* reason = doc["args"]["reason"] | "manual";
+        String result;
+        const bool ok = portal.kickVisitor(macText, reason, result);
+        JsonDocument resp;
+        resp["ok"] = ok;
+        resp["state"] = result;
+        resp["mac"] = macText;
+        portal.appendVisitorStatus(resp);
         String json; serializeJson(resp, json);
         proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
     }
@@ -3955,7 +4221,36 @@ void sendHeartbeat() {
 }
 
 // ── Setup ──────────────────────────────────────────────────────────────────
+#if defined(CONFIG_IDF_TARGET_ESP32)
+// ESP32 DevKit V1 clone boards commonly expose the onboard LED on GPIO2.
+// LED_BUILTIN is not defined by the generic esp32 PlatformIO variant.
+constexpr uint8_t NRSUITE_CLASSIC_STATUS_LED = 2;
+static void classicBootLedPattern() {
+    pinMode(NRSUITE_CLASSIC_STATUS_LED, OUTPUT);
+    for (uint8_t i = 0; i < 3; ++i) {
+        digitalWrite(NRSUITE_CLASSIC_STATUS_LED, HIGH);
+        delay(90);
+        digitalWrite(NRSUITE_CLASSIC_STATUS_LED, LOW);
+        delay(140);
+    }
+}
+static void classicLoopLedTick() {
+    static uint32_t lastToggleMs = 0;
+    static bool ledOn = false;
+    const uint32_t now = millis();
+    if (now - lastToggleMs < 1000U) return;
+    lastToggleMs = now;
+    ledOn = !ledOn;
+    digitalWrite(NRSUITE_CLASSIC_STATUS_LED, ledOn ? HIGH : LOW);
+}
+#endif
+
 void setup() {
+    #if defined(CONFIG_IDF_TARGET_ESP32)
+        // Diagnostic only: 3 quick flashes = CPU entered setup. A repeating
+        // 3-flash pattern means the board is resetting before setup completes.
+        classicBootLedPattern();
+    #endif
     #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
         Keyboard.begin();
         Preferences prefs;
@@ -4072,6 +4367,7 @@ void setup() {
     #if NRSUITE_ENABLE_PORTAL
     portal.begin(proto);
     #endif
+    networkMode.begin(proto, getDeviceId().c_str(), FW_VERSION, CHIP_NAME);
     beacon.begin(proto);
     deauthDetector.begin(proto);
     hiddenApDetector.begin(proto);
@@ -4095,10 +4391,19 @@ void setup() {
         #endif
     #endif
 
+    #if defined(CONFIG_IDF_TARGET_ESP32)
+        // Single long flash = full setup reached the main loop.
+        digitalWrite(NRSUITE_CLASSIC_STATUS_LED, HIGH);
+        delay(400);
+        digitalWrite(NRSUITE_CLASSIC_STATUS_LED, LOW);
+    #endif
 }
 
 // ── Loop ───────────────────────────────────────────────────────────────────
 void loop() {
+    #if defined(CONFIG_IDF_TARGET_ESP32)
+        classicLoopLedTick();
+    #endif
     proto.update();
     sendHeartbeat();
     
@@ -4107,6 +4412,7 @@ void loop() {
     #if NRSUITE_ENABLE_PORTAL
     portal.update();
     #endif
+    networkMode.update();
     beacon.update();
     deauthDetector.update();
     hiddenApDetector.update();

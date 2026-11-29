@@ -1,6 +1,6 @@
 #include "NrDebugLog.h"
 #include "mass_storage.h"
-#include "FFat.h"
+#include "storage_fs.h"
 #include "esp_partition.h"
 #include "wear_levelling.h"
 
@@ -10,9 +10,9 @@
 #endif
 
 namespace {
-    #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
-        USBMSC msc;
-    #endif
+#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+    USBMSC msc;
+#endif
     wl_handle_t wl_handle = WL_INVALID_HANDLE;
 
     int32_t onWrite(uint32_t lba, uint32_t offset, uint8_t* buffer, uint32_t bufsize) {
@@ -42,21 +42,37 @@ namespace {
 
 // ── MSC mode (host sees a USB drive) ────────────────────────────────────
 #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
-
 bool MassStorage::setup() {
-
     if (mscStarted) {
         msc.mediaPresent(true);
         return true;
     }
 
-    if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) return false;
+    // MSC owns the raw wear-levelled block device. The FAT VFS must be fully
+    // unmounted first; mounting FFat and then wl_mount()-ing the same partition
+    // corrupts the volume and leaves later portal mounts failing on S2/S3.
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    // Refuse raw block access while a portal/template/capture lease is
+    // active. Otherwise the FAT VFS and wl_mount() would race the same flash.
+    if (!StorageFs::instance().unmountForRaw()) {
+        NRSUITE_DEBUG_PRINTF("[storage] MSC raw mode unavailable: %s (%d)\n",
+                             StorageFs::instance().lastError(),
+                             StorageFs::instance().lastNativeError());
+        return false;
+    }
 
     const esp_partition_t* partition = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, FAT_LABEL);
-    if (!partition) return false;
+    if (!partition) {
+        NRSUITE_DEBUG_PRINTLN("[storage] msc_ffat partition not found");
+        return false;
+    }
 
-    if (wl_mount(partition, &wl_handle) != ESP_OK) return false;
+    if (wl_mount(partition, &wl_handle) != ESP_OK) {
+        NRSUITE_DEBUG_PRINTLN("[storage] wl_mount failed for MSC");
+        return false;
+    }
 
     size_t sector_size  = wl_sector_size(wl_handle);
     size_t sector_count = wl_size(wl_handle) / sector_size;
@@ -71,7 +87,6 @@ bool MassStorage::setup() {
     msc.begin(sector_count, sector_size);
 
     USB.begin();
-    
     mscStarted = true;
     return true;
 }
@@ -80,54 +95,35 @@ void MassStorage::setMediaPresent(bool present) {
     msc.mediaPresent(present);
 }
 #endif
+
 // ── File operations (normal firmware mode) ──────────────────────────────
-
 bool MassStorage::writeFile(const char* path, const String& content, bool append) {
-    if (!FFat.begin(false, "/ffat", 10, FAT_LABEL)) {
-        // Explicit recovery path. Some recovered/minimal images mount but
-        // cannot write until the FAT volume is rebuilt once.
-        NRSUITE_DEBUG_PRINTLN("[storage] FFat mount failed; rebuilding msc_ffat");
-        FFat.end();
-        if (!FFat.format(FFAT_WIPE_QUICK, (char*)FAT_LABEL)) {
-            NRSUITE_DEBUG_PRINTLN("[storage] FFat format failed");
-            return false;
-        }
-        if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) {
-            NRSUITE_DEBUG_PRINTLN("[storage] FFat remount failed");
-            return false;
-        }
-    }
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(true);
+    if (!lease.held()) return false;
 
-    File f = FFat.open(path, append ? FILE_APPEND : FILE_WRITE);
+    File f = StorageFs::instance().fs().open(
+        normalizeStoragePath(path).c_str(), append ? FILE_APPEND : FILE_WRITE);
     if (!f) {
-        // A previously interrupted or corrupted FAT volume can mount but fail
-        // to open files. Rebuild it once and retry rather than silently
-        // breaking BadUSB/file upload.
-        FFat.end();
-        if (!FFat.format(FFAT_WIPE_QUICK, (char*)FAT_LABEL)) return false;
-        if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) return false;
-        f = FFat.open(path, append ? FILE_APPEND : FILE_WRITE);
-        if (!f) {
-            FFat.end();
-            return false;
-        }
+        NRSUITE_DEBUG_PRINTLN("[storage] write open failed");
+        return false;
     }
-    size_t written = f.print(content);
+    const size_t written = f.print(content);
     f.close();
-    FFat.end();
-
     return written == content.length();
 }
 
 bool MassStorage::readFile(const char* path, String& out) {
-    String normalizedPath = normalizeStoragePath(path);
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(false);
+    if (!lease.held()) return false;
 
-    if (!FFat.begin(false, "/ffat", 10, FAT_LABEL)) return false;
-
-    File f = FFat.open(normalizedPath.c_str(), FILE_READ);
+    File f = StorageFs::instance().fs().open(
+        normalizeStoragePath(path).c_str(), FILE_READ);
     if (!f || f.isDirectory()) {
         if (f) f.close();
-        FFat.end();
         return false;
     }
 
@@ -137,7 +133,6 @@ bool MassStorage::readFile(const char* path, String& out) {
         out += (char)f.read();
     }
     f.close();
-    FFat.end();
     return true;
 }
 
@@ -147,13 +142,15 @@ bool MassStorage::readFileChunk(const char* path, size_t offset, size_t length,
     totalSize = 0;
     eof = false;
 
-    String normalizedPath = normalizeStoragePath(path);
-    if (!FFat.begin(false, "/ffat", 10, FAT_LABEL)) return false;
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(false);
+    if (!lease.held()) return false;
 
-    File f = FFat.open(normalizedPath.c_str(), FILE_READ);
+    File f = StorageFs::instance().fs().open(
+        normalizeStoragePath(path).c_str(), FILE_READ);
     if (!f || f.isDirectory()) {
         if (f) f.close();
-        FFat.end();
         return false;
     }
 
@@ -161,7 +158,6 @@ bool MassStorage::readFileChunk(const char* path, size_t offset, size_t length,
     if (offset > totalSize) offset = totalSize;
     if (!f.seek(offset)) {
         f.close();
-        FFat.end();
         return false;
     }
 
@@ -179,28 +175,28 @@ bool MassStorage::readFileChunk(const char* path, size_t offset, size_t length,
     }
 
     eof = (offset + out.length()) >= totalSize;
-
     f.close();
-    FFat.end();
     return true;
 }
 
 bool MassStorage::deleteFile(const char* path) {
-    if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) return false;
-
-    bool ok = FFat.remove(path);
-    FFat.end();
-    return ok;
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(true);
+    if (!lease.held()) return false;
+    return StorageFs::instance().fs().remove(normalizeStoragePath(path).c_str());
 }
 
 bool MassStorage::listFiles(String& out) {
-    if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) return false;
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(true);
+    if (!lease.held()) return false;
 
     out = "";
-    File root = FFat.open("/");
+    File root = StorageFs::instance().fs().open("/");
     if (!root || !root.isDirectory()) {
         if (root) root.close();
-        FFat.end();
         return false;
     }
 
@@ -214,17 +210,17 @@ bool MassStorage::listFiles(String& out) {
         entry = root.openNextFile();
     }
     root.close();
-    FFat.end();
     return true;
 }
 
 bool MassStorage::getSpace(uint64_t& totalBytes, uint64_t& usedBytes, uint64_t& freeBytes) {
-    if (!FFat.begin(true, "/ffat", 10, FAT_LABEL)) return false;
+    StorageGuard guard;
+    if (!guard.locked()) return false;
+    StorageLease lease(true);
+    if (!lease.held()) return false;
 
-    totalBytes = FFat.totalBytes();
-    usedBytes  = FFat.usedBytes();
-    freeBytes  = totalBytes - usedBytes;
-
-    FFat.end();
+    totalBytes = StorageFs::instance().totalBytes();
+    usedBytes  = StorageFs::instance().usedBytes();
+    freeBytes  = totalBytes >= usedBytes ? totalBytes - usedBytes : 0;
     return true;
 }
