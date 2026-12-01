@@ -45,6 +45,8 @@ public:
                          uint32_t& lastId) const;
     void appendApiSubmissions(JsonArray& out, uint32_t since, size_t limit,
                               uint32_t& lastId) const;
+    uint32_t apiEventsLastId() const;
+    uint32_t apiSubmissionsLastId() const;
     void update();   // call in loop()
 
     bool isComplete() const { return _htmlComplete; }

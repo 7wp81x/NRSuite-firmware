@@ -230,6 +230,22 @@
       "release_status": "test-only",
       "release_available": false,
       "hardware_validated": false
+    },
+    {
+      "environment": "esp32-s3-debug",
+      "aliases": [],
+      "chip_family": "esp32s3",
+      "display_name": "ESP32-S3 debug-log diagnostic (test only)",
+      "flash_size": "4MB",
+      "flash_bytes": 4194304,
+      "psram": "unknown",
+      "partition_table": "partitions/esp32s3_4mb_msc.csv",
+      "bootloader_offset": "0x0",
+      "app_offset": "0x10000",
+      "asset_name": "nrsuite-esp32s3-debug.bin",
+      "release_status": "test-only",
+      "release_available": false,
+      "hardware_validated": false
     }
   ]
 }

@@ -17,6 +17,11 @@
 
 namespace {
 constexpr size_t kStorageErrorCapacity = 56;
+// FatFs allocates one FF_MAX_SS-sized file buffer per max_files entry. On the
+// S3, FF_MAX_SS follows the 4096-byte wear-levelling sector size, so requesting
+// 10 files costs ~40 KiB of heap at mount time. The portal and remote capture
+// paths only need a small number of simultaneous file handles.
+constexpr uint8_t kStorageMaxOpenFiles = 4;
 }
 
 StorageFs& StorageFs::instance() {
@@ -73,7 +78,7 @@ bool StorageFs::mountLocked(bool formatOnFail) {
 
     esp_vfs_fat_mount_config_t conf = {
         .format_if_mount_failed = formatOnFail,
-        .max_files = 10,
+        .max_files = kStorageMaxOpenFiles,
         .allocation_unit_size = CONFIG_WL_SECTOR_SIZE,
         .disk_status_check_enable = false,
         .use_one_fat = false,

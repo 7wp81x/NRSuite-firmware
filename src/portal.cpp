@@ -52,6 +52,24 @@ void copyBounded(char* dst, size_t capacity, const String& value) {
     if (length > 0) memcpy(dst, value.c_str(), length);
     dst[length] = '\0';
 }
+
+bool isPortalAssetPath(const String& url) {
+    // Unknown asset requests must not redirect back to the full portal page.
+    // Captive-portal browsers often request CSS/JS/images in parallel; looping
+    // every miss through "/" causes repeated full-page responses and can exhaust
+    // the remaining contiguous heap on S3-class targets.
+    static const char* kAssetSuffixes[] = {
+        ".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif",
+        ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".otf",
+        ".mp4", ".webm", ".mp3", ".wav", ".json", ".xml",
+    };
+    String lower = url;
+    lower.toLowerCase();
+    for (const char* suffix : kAssetSuffixes) {
+        if (lower.endsWith(suffix)) return true;
+    }
+    return lower == "/favicon.ico" || lower.indexOf("/assets/") >= 0;
+}
 }  // namespace
 
 struct PortalManager::ApiCaptureState {
@@ -167,8 +185,8 @@ void PortalManager::appendApiEvents(JsonArray& out, uint32_t since, size_t limit
         const auto& event =
             _apiCapture->events[(start + i) % ApiCaptureState::kMaxEvents];
         if (event.id <= since) continue;
-        lastId = event.id;
         if (added >= limit) break;
+        lastId = event.id;
         JsonObject item = out.add<JsonObject>();
         item["id"] = event.id;
         item["type"] = event.type;
@@ -192,8 +210,8 @@ void PortalManager::appendApiSubmissions(JsonArray& out, uint32_t since, size_t 
         const auto& submission = _apiCapture->submissions[
             (start + i) % ApiCaptureState::kMaxSubmissions];
         if (submission.id <= since) continue;
-        lastId = submission.id;
         if (added >= limit) break;
+        lastId = submission.id;
         JsonObject item = out.add<JsonObject>();
         item["id"] = submission.id;
         item["timestamp"] = submission.timestamp;
@@ -201,6 +219,16 @@ void PortalManager::appendApiSubmissions(JsonArray& out, uint32_t since, size_t 
         item["truncated"] = submission.truncated;
         ++added;
     }
+}
+
+uint32_t PortalManager::apiEventsLastId() const {
+    if (!_apiCapture || _apiCapture->nextId == 0) return 0;
+    return _apiCapture->nextId - 1;
+}
+
+uint32_t PortalManager::apiSubmissionsLastId() const {
+    if (!_apiCapture || _apiCapture->nextSubmissionId == 0) return 0;
+    return _apiCapture->nextSubmissionId - 1;
 }
 
 bool PortalManager::setupDNSSpoof() {
@@ -651,6 +679,7 @@ bool PortalManager::emitCaptiveData(AsyncWebServerRequest* request,
                                     const char* requestType,
                                     bool ignoreAttemptArg) {
     if (!request) return false;
+    if (request->args() == 0) return false;
 
     JsonDocument doc;
     doc["type"] = "captive_data";
@@ -889,9 +918,19 @@ void PortalManager::setupRoutes() {
             return;
         }
         if (rejectIfNotRunning(request)) return;
-        // Existing routes render content directly. Unknown paths enter the
-        // normal portal flow through an HTTP redirect, but arbitrary unknown
-        // POST bodies are not treated as credentials.
+        const String path = request->url();
+        if (isPortalAssetPath(path)) {
+            NRSUITE_DEBUG_PRINTF(
+                "PORTAL: asset miss path=%s heap=%lu largest=%lu\n",
+                path.c_str(),
+                static_cast<unsigned long>(ESP.getFreeHeap()),
+                static_cast<unsigned long>(ESP.getMaxAllocHeap()));
+            request->send(404, "text/plain", "Not found");
+            return;
+        }
+        // Existing routes render content directly. Unknown non-asset paths
+        // enter the normal captive-portal flow through an HTTP redirect, but
+        // arbitrary unknown POST bodies are not treated as credentials.
         emitClientSeen(request, "forced route");
         request->redirect("/");
     });
@@ -1454,15 +1493,11 @@ void PortalManager::stopInternal(bool releaseStorage) {
 
     if (_htmlFile) _htmlFile.close();
     if (releaseStorage) {
-        // Remote mode may immediately start another session and S3 FFat
-        // remounts are fragile after a portal stop. Keep the lease until
-        // remote mode itself is disabled; local USB sessions release now.
-        if (_apiCapture) {
-            _remoteUploadStorageHold = true;
-        } else {
-            _remoteUploadStorageHold = false;
-            unmountPortalStorage();
-        }
+        // The upload -> start handoff is complete once the portal stops. Do not
+        // retain the FFat/VFS mount while the Remote API is idle: it consumes
+        // heap and contiguous memory needed by the next portal/capture session.
+        _remoteUploadStorageHold = false;
+        unmountPortalStorage();
     }
     // Preserve the uploaded-template completion state until resetHtml() is
     // called by the next upload. The backing file persists across remounts.

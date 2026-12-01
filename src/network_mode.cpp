@@ -10,6 +10,7 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/base64.h>
 #include <Preferences.h>
@@ -22,6 +23,10 @@ constexpr uint32_t AP_RESET_SETTLE_MS = 250;
 constexpr uint32_t AP_RETRY_SETTLE_MS = 600;
 constexpr const char* NVS_NAMESPACE = "nrsuite";
 constexpr const char* AP_NETIF_KEY = "WIFI_AP_DEF";
+
+uint32_t largestFreeBlock8Bit() {
+    return static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
 
 const char* resetReasonName(esp_reset_reason_t reason) {
     switch (reason) {
@@ -327,6 +332,12 @@ void NetworkModeManager::stop(bool disarmAutoStart) {
     _running = false;
     _mode = Mode::Off;
     _staConnected = false;
+    _portalResourcesReleasePending = false;
+    if (_networkStorageHeld) {
+        StorageFs::instance().end();
+        _networkStorageHeld = false;
+    }
+    _networkStorageLastUsedAtMs = 0;
 #if NRSUITE_ENABLE_PORTAL
     portal.setApiCaptureEnabled(false);
 #endif
@@ -378,6 +389,16 @@ bool NetworkModeManager::startAccessPoint(const char* ssid, const char* password
 
     _running = false;
     _mode = Mode::Off;
+    if (_networkStorageHeld) {
+        StorageFs::instance().end();
+        _networkStorageHeld = false;
+    }
+    _networkStorageLastUsedAtMs = 0;
+
+    // Storage is mounted lazily before the first storage-backed operation. This
+    // keeps the idle Remote Mode baseline high while still mounting before scans
+    // and portal/capture allocations begin to fragment the heap.
+
     emitNetworkDiag(_proto, "ap_start", "begin", nullptr, channel);
 
     const IPAddress ip(192, 168, 4, 1);
@@ -584,6 +605,40 @@ void NetworkModeManager::stopCaptureDeauthTask() {
     _captureDeauthTask = nullptr;
 }
 
+bool NetworkModeManager::ensureNetworkStorage(const char* reason) {
+    if (!_networkStorageHeld) {
+        const uint32_t heapBefore = ESP.getFreeHeap();
+        const uint32_t largestBefore = largestFreeBlock8Bit();
+        const uint16_t usersBefore = StorageFs::instance().users();
+        _networkStorageHeld = StorageFs::instance().begin(true);
+        if (_networkStorageHeld) {
+            NRSUITE_DEBUG_PRINTF(
+                "[network] storage lease acquired reason=%s heap=%lu->%lu largest=%lu->%lu users=%u\n",
+                reason ? reason : "unknown",
+                static_cast<unsigned long>(heapBefore),
+                static_cast<unsigned long>(ESP.getFreeHeap()),
+                static_cast<unsigned long>(largestBefore),
+                static_cast<unsigned long>(largestFreeBlock8Bit()),
+                static_cast<unsigned>(StorageFs::instance().users()));
+        } else {
+            NRSUITE_DEBUG_PRINTF(
+                "[network] storage lease failed reason=%s error=%s native=%d heap=%lu largest=%lu users=%u\n",
+                reason ? reason : "unknown",
+                StorageFs::instance().lastError(),
+                StorageFs::instance().lastNativeError(),
+                static_cast<unsigned long>(ESP.getFreeHeap()),
+                static_cast<unsigned long>(largestFreeBlock8Bit()),
+                static_cast<unsigned>(usersBefore));
+        }
+    }
+    if (_networkStorageHeld) touchNetworkStorage();
+    return _networkStorageHeld;
+}
+
+void NetworkModeManager::touchNetworkStorage() {
+    _networkStorageLastUsedAtMs = millis();
+}
+
 void NetworkModeManager::finishRemoteCapture(const char* error) {
     if (_captureActive) {
         stopCaptureDeauthTask();
@@ -604,6 +659,13 @@ void NetworkModeManager::finishRemoteCapture(const char* error) {
     }
     restoreManagementAp();
     ensureApDhcpStarted();
+    touchNetworkStorage();
+    NRSUITE_DEBUG_PRINTF(
+        "[network] remote_capture finished heap=%lu largest=%lu storage=%s users=%u\n",
+        static_cast<unsigned long>(ESP.getFreeHeap()),
+        static_cast<unsigned long>(largestFreeBlock8Bit()),
+        StorageFs::instance().mounted() ? "mounted" : "unmounted",
+        static_cast<unsigned>(StorageFs::instance().users()));
     emitNetworkDiag(_proto, "remote_capture",
                     remoteHandshakeCapture.status().handshakeReady ? "ready" : "finished",
                     _remoteCaptureLastError[0] ? _remoteCaptureLastError : nullptr,
@@ -620,6 +682,18 @@ void NetworkModeManager::processPendingRemoteCapture() {
     _captureStartedAtMs = millis();
     _remoteCaptureLastError[0] = '\0';
     emitNetworkDiag(_proto, "remote_capture", "begin", nullptr, _captureChannel);
+
+    // Ensure the shared storage mount exists before hiding the AP. The lazy
+    // network lease keeps it available through capture and immediate download.
+    if (!ensureNetworkStorage("remote_capture_start")) {
+        finishRemoteCapture("storage_mount_failed");
+        return;
+    }
+    NRSUITE_DEBUG_PRINTF(
+        "[network] remote_capture storage ready heap=%lu largest=%lu storage_users=%u\n",
+        static_cast<unsigned long>(ESP.getFreeHeap()),
+        static_cast<unsigned long>(largestFreeBlock8Bit()),
+        static_cast<unsigned>(StorageFs::instance().users()));
 
     // The management AP is deliberately hidden during capture so the phone
     // does not reconnect while the radio is busy deauthing/capturing.
@@ -663,6 +737,7 @@ void NetworkModeManager::processPendingPortalAction() {
 #if NRSUITE_ENABLE_PORTAL
     if (action == PendingPortalAction::Start) {
         String error;
+        _portalResourcesReleasePending = false;
         // Remote portal sessions expose bounded captured events/submissions via
         // the authenticated API. This state is reset at the start of each
         // remote session and retained after stop until the next session.
@@ -687,12 +762,18 @@ void NetworkModeManager::processPendingPortalAction() {
             _pendingPortalIdleKickSeconds);
         if (!started) {
             remoteHandshakeCapture.stop();
+            _activePortalMode[0] = '\0';
+            _activePortalSessionId = 0;
             snprintf(_remotePortalLastError, sizeof(_remotePortalLastError),
                      "%s", error.isEmpty() ? "portal_start_failed" : error.c_str());
             restoreManagementAp();
             emitNetworkDiag(_proto, "remote_portal_start", "failed",
                             _remotePortalLastError, _pendingPortalChannel);
         } else {
+            snprintf(_activePortalMode, sizeof(_activePortalMode), "%s",
+                     _pendingPortalMode);
+            _activePortalSessionId = static_cast<uint32_t>(millis());
+            if (_activePortalSessionId == 0) _activePortalSessionId = 1;
             snprintf(_activeHandshakeId, sizeof(_activeHandshakeId), "%s",
                      _pendingHandshakeId);
             _remotePortalLastError[0] = '\0';
@@ -701,8 +782,20 @@ void NetworkModeManager::processPendingPortalAction() {
         }
     } else if (action == PendingPortalAction::Stop) {
         portal.stop();
+        _activePortalMode[0] = '\0';
+        _activePortalSessionId = 0;
+        _activeHandshakeId[0] = '\0';
         remoteHandshakeCapture.stop();
         const bool restored = restoreManagementAp();
+        touchNetworkStorage();
+        _portalResourcesReleasePending = true;
+        _portalResourcesReleaseAtMs = millis();
+        NRSUITE_DEBUG_PRINTF(
+            "[network] remote_portal_stop heap=%lu largest=%lu storage=%s users=%u\n",
+            static_cast<unsigned long>(ESP.getFreeHeap()),
+            static_cast<unsigned long>(largestFreeBlock8Bit()),
+            StorageFs::instance().mounted() ? "mounted" : "unmounted",
+            static_cast<unsigned>(StorageFs::instance().users()));
         emitNetworkDiag(_proto, "remote_portal_stop",
                         restored ? "management_ap_restored" : "management_ap_restore_failed",
                         restored ? nullptr : "management_ap_restore_failed", 0);
@@ -738,6 +831,30 @@ void NetworkModeManager::processPendingRemoteScan() {
 }
 
 void NetworkModeManager::update() {
+    if (_rebootRequested && static_cast<int32_t>(millis() - _rebootAtMs) >= 0) {
+        NRSUITE_DEBUG_PRINTF("[network] remote reboot requested heap=%lu\n",
+                             static_cast<unsigned long>(ESP.getFreeHeap()));
+        esp_restart();
+    }
+    // Keep the first successful storage mount for the rest of the Remote Mode
+    // session. S3 FFat remount after an idle unmount is not reliable under the
+    // remaining heap fragmentation, so releasing it here breaks later scans,
+    // uploads, captures, and downloads until a reboot. Stop Remote Mode to
+    // release the mount and recover the higher idle heap baseline.
+    if (_portalResourcesReleasePending &&
+        millis() - _portalResourcesReleaseAtMs >= 8000U &&
+        _pendingPortalAction == PendingPortalAction::None &&
+        !portal.isRunning()) {
+        _portalResourcesReleasePending = false;
+        portal.setRemoteUploadStorageHold(false);
+        portal.setApiCaptureEnabled(false);
+        NRSUITE_DEBUG_PRINTF(
+            "[network] portal idle resources released heap=%lu largest=%lu storage=%s users=%u\n",
+            static_cast<unsigned long>(ESP.getFreeHeap()),
+            static_cast<unsigned long>(largestFreeBlock8Bit()),
+            StorageFs::instance().mounted() ? "mounted" : "unmounted",
+            static_cast<unsigned>(StorageFs::instance().users()));
+    }
     processPendingRemoteCapture();
     processPendingPortalAction();
     processPendingRemoteScan();
@@ -924,6 +1041,7 @@ void NetworkModeManager::setupApiRoutes() {
         doc["heap"] = ESP.getFreeHeap();
         doc["heap_min_free"] = ESP.getMinFreeHeap();
         doc["heap_max_alloc"] = ESP.getMaxAllocHeap();
+        doc["heap_largest_8bit"] = largestFreeBlock8Bit();
         appendStatus(doc);
 
         JsonArray features = doc["features"].to<JsonArray>();
@@ -961,6 +1079,10 @@ void NetworkModeManager::setupApiRoutes() {
         if (channelValue < 1 || channelValue > 14 ||
             !isAllowed2gChannel(static_cast<uint8_t>(channelValue))) {
             sendApiError(request, 400, "invalid_channel");
+            return;
+        }
+        if (!ensureNetworkStorage("remote_capture_request")) {
+            sendApiError(request, 500, "storage_mount_failed");
             return;
         }
         _captureChannel = static_cast<uint8_t>(channelValue);
@@ -1018,8 +1140,11 @@ void NetworkModeManager::setupApiRoutes() {
             return;
         }
         // Remote uploads are normally followed immediately by /portal/start.
-        // Hold the storage lease until that handoff so S3 does not have to
-        // unmount/remount msc_ffat between reset and Evil Twin startup.
+        // Mount before the AP/API workload grows, then hold until that handoff.
+        if (!ensureNetworkStorage("template_reset")) {
+            sendApiError(request, 500, "template_storage_mount_failed");
+            return;
+        }
         portal.setRemoteUploadStorageHold(true);
         if (!portal.resetHtml(static_cast<size_t>(size))) {
             portal.setRemoteUploadStorageHold(false);
@@ -1050,6 +1175,10 @@ void NetworkModeManager::setupApiRoutes() {
     _apiServer->on("/api/v1/portal/template/chunk", HTTP_POST,
                    [this](AsyncWebServerRequest* request) {
         if (!authorizeRequest(request)) return;
+        if (!ensureNetworkStorage("template_chunk")) {
+            sendApiError(request, 500, "template_storage_mount_failed");
+            return;
+        }
         const String data = queryValue(request, "data", "");
         if (data.length() > 4096) {
             sendApiError(request, 400, "template_chunk_too_large");
@@ -1118,6 +1247,7 @@ void NetworkModeManager::setupApiRoutes() {
         doc["heap"] = ESP.getFreeHeap();
         doc["heap_min_free"] = ESP.getMinFreeHeap();
         doc["heap_max_alloc"] = ESP.getMaxAllocHeap();
+        doc["heap_largest_8bit"] = largestFreeBlock8Bit();
         doc["uptime"] = millis();
         doc["reset_reason"] = resetReasonName(esp_reset_reason());
         doc["capture_session_active"] = _captureActive;
@@ -1168,6 +1298,7 @@ void NetworkModeManager::setupApiRoutes() {
         doc["heap"] = ESP.getFreeHeap();
         doc["heap_min_free"] = ESP.getMinFreeHeap();
         doc["heap_max_alloc"] = ESP.getMaxAllocHeap();
+        doc["heap_largest_8bit"] = largestFreeBlock8Bit();
         doc["uptime"] = millis();
         doc["reset_reason"] = resetReasonName(esp_reset_reason());
         doc["capture_session_active"] = _captureActive;
@@ -1193,9 +1324,30 @@ void NetworkModeManager::setupApiRoutes() {
         sendJson(request, 200, json);
     });
 
+    _apiServer->on("/api/v1/remote/capture/delete", HTTP_POST,
+                   [this](AsyncWebServerRequest* request) {
+        if (!authorizeRequest(request)) return;
+        if (_captureActive || _pendingCaptureStart) {
+            sendApiError(request, 409, "capture_in_progress");
+            return;
+        }
+        remoteHandshakeCapture.clear();
+        JsonDocument doc;
+        doc["ok"] = true;
+        doc["cleared"] = true;
+        doc["heap"] = ESP.getFreeHeap();
+        String json;
+        serializeJson(doc, json);
+        sendJson(request, 200, json);
+    });
+
     _apiServer->on("/api/v1/remote/capture/file", HTTP_GET,
                    [this](AsyncWebServerRequest* request) {
         if (!authorizeRequest(request)) return;
+        if (!ensureNetworkStorage("capture_file_read")) {
+            sendApiError(request, 500, "handshake_file_read_failed");
+            return;
+        }
         remoteHandshakeCapture.recoverSavedFile();
         const RemoteHandshakeStatus capture = remoteHandshakeCapture.status();
         if (!capture.handshakeReady || capture.fileSize == 0) {
@@ -1373,6 +1525,10 @@ void NetworkModeManager::setupApiRoutes() {
             sendApiError(request, 409, "scan_in_progress");
             return;
         }
+        if (!ensureNetworkStorage("remote_scan")) {
+            sendApiError(request, 500, "storage_mount_failed");
+            return;
+        }
         const String band = queryValue(request, "band", "2g");
         if (!band.equalsIgnoreCase("2g") && !band.equalsIgnoreCase("2.4g")) {
             sendApiError(request, 400, "unsupported_remote_band");
@@ -1450,10 +1606,18 @@ void NetworkModeManager::setupApiRoutes() {
         doc["portal_running"] = portal.isRunning();
         doc["portal_transition_pending"] =
             _pendingPortalAction != PendingPortalAction::None;
+        doc["portal_mode"] = portal.isRunning()
+            ? _activePortalMode
+            : (_pendingPortalAction == PendingPortalAction::Start
+                   ? _pendingPortalMode : "");
+        doc["portal_session_id"] = portal.isRunning() ? _activePortalSessionId : 0;
+        doc["api_events_last_id"] = portal.apiEventsLastId();
+        doc["api_submissions_last_id"] = portal.apiSubmissionsLastId();
         doc["portal_last_error"] = _remotePortalLastError;
         doc["heap"] = ESP.getFreeHeap();
         doc["heap_min_free"] = ESP.getMinFreeHeap();
         doc["heap_max_alloc"] = ESP.getMaxAllocHeap();
+        doc["heap_largest_8bit"] = largestFreeBlock8Bit();
         doc["uptime"] = millis();
         doc["reset_reason"] = resetReasonName(esp_reset_reason());
         doc["html_size"] = static_cast<uint32_t>(portal.getBufferSize());
@@ -1509,12 +1673,19 @@ void NetworkModeManager::setupApiRoutes() {
             sendApiError(request, 400, "invalid_bssid");
             return;
         }
+        String portalMode = queryValue(request, "mode", "portal");
+        portalMode.trim();
+        if (portalMode != "portal" && portalMode != "evil_twin") {
+            sendApiError(request, 400, "invalid_portal_mode");
+            return;
+        }
         String handshakeId = queryValue(request, "handshake_id", "");
         handshakeId.trim();
         if (handshakeId.length() > 39) {
             sendApiError(request, 400, "invalid_handshake_id");
             return;
         }
+        ensureNetworkStorage("portal_start");
         if (!portal.prepareStorageForStart()) {
             JsonDocument doc;
             doc["ok"] = false;
@@ -1531,6 +1702,8 @@ void NetworkModeManager::setupApiRoutes() {
         }
 
         snprintf(_pendingPortalSsid, sizeof(_pendingPortalSsid), "%s", ssid.c_str());
+        snprintf(_pendingPortalMode, sizeof(_pendingPortalMode), "%s",
+                 portalMode.c_str());
         _pendingPortalChannel = static_cast<uint8_t>(channelValue);
         _pendingPortalHasTarget = hasTarget;
         if (hasTarget) memcpy(_pendingPortalTargetBssid, targetBssid, 6);
@@ -1547,6 +1720,7 @@ void NetworkModeManager::setupApiRoutes() {
         JsonDocument doc;
         doc["ok"] = true;
         doc["starting"] = true;
+        doc["portal_mode"] = _pendingPortalMode;
         doc["ssid"] = _pendingPortalSsid;
         doc["channel"] = _pendingPortalChannel;
         doc["target_bssid_required"] = false;
@@ -1667,6 +1841,26 @@ void NetworkModeManager::setupApiRoutes() {
         doc["ok"] = true;
         doc["stopping"] = true;
         doc["msg"] = "web mode stopping; network will disconnect";
+        String json;
+        serializeJson(doc, json);
+        sendJson(request, 202, json);
+    });
+
+    _apiServer->on("/api/v1/device/reboot", HTTP_POST,
+                   [this](AsyncWebServerRequest* request) {
+        if (!authorizeRequest(request)) return;
+        if (portal.isRunning() || _captureActive || _pendingCaptureStart ||
+            _pendingPortalAction != PendingPortalAction::None ||
+            _remoteScanRequested || _remoteScanRunning) {
+            sendApiError(request, 409, "device_busy");
+            return;
+        }
+        _rebootRequested = true;
+        _rebootAtMs = millis() + 1000U;
+        JsonDocument doc;
+        doc["ok"] = true;
+        doc["rebooting"] = true;
+        doc["reconnect_required"] = true;
         String json;
         serializeJson(doc, json);
         sendJson(request, 202, json);

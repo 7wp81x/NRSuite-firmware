@@ -81,6 +81,9 @@ private:
     PendingPortalAction _pendingPortalAction = PendingPortalAction::None;
     uint32_t _pendingPortalActionAtMs = 0;
     char _pendingPortalSsid[33] = {};
+    char _pendingPortalMode[16] = {};
+    char _activePortalMode[16] = {};
+    uint32_t _activePortalSessionId = 0;
     uint8_t _pendingPortalTargetBssid[6] = {};
     bool _pendingPortalHasTarget = false;
     uint8_t _pendingPortalChannel = 6;
@@ -104,6 +107,12 @@ private:
     SemaphoreHandle_t _captureDeauthExited = nullptr;
     volatile bool _captureDeauthStop = false;
     char _remoteCaptureLastError[64] = {};
+    bool _networkStorageHeld = false;
+    uint32_t _networkStorageLastUsedAtMs = 0;
+    bool _portalResourcesReleasePending = false;
+    uint32_t _portalResourcesReleaseAtMs = 0;
+    bool _rebootRequested = false;
+    uint32_t _rebootAtMs = 0;
 
     bool _remoteScanRequested = false;
     bool _remoteScanRunning = false;
@@ -126,6 +135,8 @@ private:
     void startCaptureDeauthTask();
     void stopCaptureDeauthTask();
     void finishRemoteCapture(const char* error);
+    bool ensureNetworkStorage(const char* reason);
+    void touchNetworkStorage();
     static void captureDeauthTaskFn(void* arg);
 
     bool ensureApiServer();
