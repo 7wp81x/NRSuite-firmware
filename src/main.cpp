@@ -108,7 +108,9 @@ MeshManager    mesh;
 Ld2450         ld2450;
 IrRemote       irRemote;
 Pn532Nfc       pn532Nfc;
+#if NRSUITE_ENABLE_NETWORK_MODE
 NetworkModeManager networkMode;
+#endif
 WpsPixieManager wpsPixie;
 WpsLockDetector wpsLockDetector;
 WpsAttemptDetector wpsAttemptDetector;
@@ -1170,7 +1172,9 @@ static void stopRadioModules() {
     #if NRSUITE_ENABLE_PORTAL
     portal.stop();
     #endif
+#if NRSUITE_ENABLE_NETWORK_MODE
     networkMode.stop(false);
+#endif
     wpsPixie.stop();
     wpsAttemptDetector.stop();
     esp_wifi_set_promiscuous(false);
@@ -1867,7 +1871,9 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         #else
         resp["portal"]   = false;
         #endif
+#if NRSUITE_ENABLE_NETWORK_MODE
         networkMode.appendStatus(resp);
+#endif
         resp["beacon"]   = beacon.active();
         resp["deauth_detector"] = deauthDetector.active();
         resp["hidden_ap"] = hiddenApDetector.active();
@@ -1964,6 +1970,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         proto.sendResp(id, true, "all modules stopped");
     }
 
+#if NRSUITE_ENABLE_NETWORK_MODE
     // ── NETWORK MODE / REMOTE API ─────────────────────────────────────────
     else if (strcmp(cmd, "NETWORK_MODE_STATUS") == 0) {
         JsonDocument resp;
@@ -2043,6 +2050,8 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         serializeJson(resp, json);
         proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
     }
+
+#endif
 
     // ── PN532 NFC / RFID ──────────────────────────────────────────────────
     else if (strcmp(cmd, "RFID_STATUS") == 0) {
@@ -3174,7 +3183,9 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
     else if (strcmp(cmd, "START_PORTAL") == 0) {
         // USB-controlled portal sessions do not expose the remote capture API.
         portal.setApiCaptureEnabled(false);
+#if NRSUITE_ENABLE_REMOTE_CAPTURE
         remoteHandshakeCapture.stop();
+#endif
         if (!portal.isHtmlReady()) {
             JsonDocument resp;
             resp["ok"] = false;
@@ -4377,7 +4388,9 @@ void setup() {
     #if NRSUITE_ENABLE_PORTAL
     portal.begin(proto);
     #endif
+#if NRSUITE_ENABLE_NETWORK_MODE
     networkMode.begin(proto, getDeviceId().c_str(), FW_VERSION, CHIP_NAME);
+#endif
     beacon.begin(proto);
     deauthDetector.begin(proto);
     hiddenApDetector.begin(proto);
@@ -4424,7 +4437,9 @@ void loop() {
     #else
     const bool portalOwnsRadio = false;
     #endif
+#if NRSUITE_ENABLE_NETWORK_MODE
     networkMode.update();
+#endif
 
     if (!portalOwnsRadio) {
         sniffer.handleHop();

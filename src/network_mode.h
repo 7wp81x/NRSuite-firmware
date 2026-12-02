@@ -1,6 +1,10 @@
 // network_mode.h
 #pragma once
 
+#ifndef NRSUITE_ENABLE_NETWORK_MODE
+#define NRSUITE_ENABLE_NETWORK_MODE 1
+#endif
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>

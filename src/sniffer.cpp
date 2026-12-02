@@ -534,7 +534,9 @@ void Sniffer::handlePacket(wifi_promiscuous_pkt_t* pkt) {
     // Remote Evil Twin persistence is independent of the USB PCAP queue.
     // The callback only enqueues candidate frames; a worker task handles
     // parsing and flash writes.
+#if NRSUITE_ENABLE_REMOTE_CAPTURE
     remoteHandshakeCapture.submitFrame(f);
+#endif
 
     // Association events
     if (isAssociationRequest(pkt)) {

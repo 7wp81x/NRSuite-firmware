@@ -965,7 +965,9 @@ void PortalManager::deauthTaskFn(void* pv) {
         stationPauseLogged = false;
         // Once a complete M1/M2 pair is committed, stop forcing reconnects so
         // the Evil Twin AP remains stable for the operator to reconnect.
+#if NRSUITE_ENABLE_REMOTE_CAPTURE
         if (remoteHandshakeCapture.status().handshakeReady) break;
+#endif
 
         for (int i=0; i<10; i++) {
             if (WiFi.softAPgetStationNum() > 0) break;

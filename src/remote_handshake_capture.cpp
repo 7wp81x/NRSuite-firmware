@@ -1,5 +1,6 @@
 // remote_handshake_capture.cpp
 #include "remote_handshake_capture.h"
+#if NRSUITE_ENABLE_REMOTE_CAPTURE
 #include "storage_fs.h"
 #include "NrDebugLog.h"
 
@@ -654,3 +655,4 @@ bool RemoteHandshakeCapture::isTargetBeacon(const CapturedFrame& frame,
     parseSsidIe(frame.data + 36, frame.cap_len - 36, ssidOut);
     return true;
 }
+#endif  // NRSUITE_ENABLE_REMOTE_CAPTURE

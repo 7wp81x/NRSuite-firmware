@@ -1,4 +1,5 @@
 #include "network_mode.h"
+#if NRSUITE_ENABLE_NETWORK_MODE
 #include "NrDebugLog.h"
 #include "portal.h"
 #include "remote_scan.h"
@@ -1895,3 +1896,4 @@ bool NetworkModeManager::clearApiKey() {
     memset(_apiKeyHash, 0, sizeof(_apiKeyHash));
     return true;
 }
+#endif  // NRSUITE_ENABLE_NETWORK_MODE

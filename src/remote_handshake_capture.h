@@ -1,6 +1,10 @@
 // remote_handshake_capture.h
 #pragma once
 
+#ifndef NRSUITE_ENABLE_REMOTE_CAPTURE
+#define NRSUITE_ENABLE_REMOTE_CAPTURE 1
+#endif
+
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
