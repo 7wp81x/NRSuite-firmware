@@ -1,5 +1,6 @@
 #include "wps_lock_detector.h"
 #include "wps_parser.h"
+#include "wifi_scan_utils.h"
 
 #include <cstring>
 
@@ -160,7 +161,19 @@ void WpsLockDetector::discoverActiveWpsCandidates(bool include5ghz, bool include
     scanConfig.scan_time.active.max = 300;
 #endif
 
-    if (esp_wifi_scan_start(&scanConfig, true) != ESP_OK) {
+    String preflightError;
+    if (!wifiScanPreflight(false, preflightError)) {
+        return;
+    }
+    esp_err_t scanErr = esp_wifi_scan_start(&scanConfig, true);
+    if (scanErr != ESP_OK) {
+        // Some radio states reject the first scan immediately after a mode
+        // transition. Retry once after a short settle.
+        esp_wifi_scan_stop();
+        delay(250);
+        scanErr = esp_wifi_scan_start(&scanConfig, true);
+    }
+    if (scanErr != ESP_OK) {
         return;
     }
 

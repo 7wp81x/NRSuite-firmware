@@ -17,6 +17,7 @@ struct CapturedFrame {
     uint16_t orig_len;
     uint8_t  channel;
     int8_t   rssi;
+    uint32_t timestampMs;
     uint8_t  data[SNIFF_SNAPLEN];
 };
 
@@ -46,6 +47,7 @@ public:
     bool startClientFixed(uint8_t channel, bool include5ghz = false);
     bool startClientHop(uint16_t intervalMs, bool include5ghz = false);
     bool startDnsHijack(uint8_t channel, bool include5ghz = false);
+    bool startRemoteCaptureFixed(uint8_t channel, bool include5ghz = false);
     void stop();
     bool setChannel(uint8_t channel);
 
@@ -76,6 +78,7 @@ private:
     bool     _hopMode      = false;
     bool     _clientOnly   = false;
     bool     _dnsOnly      = false;
+    bool     _remoteCaptureOnly = false;
     bool     _dnsHijackEnabled = false;
     IPAddress _dnsHijackPortalIp = IPAddress(192, 168, 4, 1);
     uint32_t _dnsHijackCount = 0;
@@ -101,6 +104,7 @@ private:
     uint8_t _targetBssid[6] = {0};
     
     SniffStats _stats;
+
 
     static Sniffer* _instance;
     static void promiscuousCb(void* buf, wifi_promiscuous_pkt_type_t type);
