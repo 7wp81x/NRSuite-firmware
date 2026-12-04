@@ -7,6 +7,7 @@ namespace {
 constexpr CommandRoute kCommandRoutes[] = {
     {"PING", handlePingCommand},
     {"REBOOT", handleRebootCommand},
+    {"SET_COUNTRY", handleSetCountryCommand},
 };
 }  // namespace
 

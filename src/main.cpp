@@ -23,6 +23,8 @@
 #include "remote_scan.h"
 #include "remote_handshake_capture.h"
 #include "app/CommandRouter.h"
+#include "core/regulatory.h"
+#include "core/wifi_channels.h"
 #include "wifi_scan_utils.h"
 #include "wps_pixie.h"
 #include "wps_lock_detector.h"
@@ -200,159 +202,13 @@ static uint16_t g_lastHtmlSeq = 0xFFFF;
 #endif
 
 
-enum class WifiBandMode : uint8_t {
-    BAND_2G = 0,
-    BAND_5G,
-    AUTO,
-};
-
-static const uint8_t WIFI_5G_CHANNELS[] = {
-    36, 40, 44, 48, 52, 56, 60, 64,
-    100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
-    149, 153, 157, 161, 165, 169, 173, 177,
-};
-
-static bool isWifi5GhzEnabled() {
-#if defined(CONFIG_IDF_TARGET_ESP32C5)
-    return true;
-#else
-    return false;
-#endif
-}
-
-static bool isValidWifiChannel(uint8_t channel) {
-    if (channel >= 1 && channel <= 14) return true;
-    for (uint8_t ch : WIFI_5G_CHANNELS) {
-        if (ch == channel) return true;
-    }
-    return false;
-}
-
-static const char* wifiBandForChannel(uint8_t channel) {
-    return channel >= 36 ? "5g" : "2g";
-}
-
-static const char* wifiBandModeName(WifiBandMode mode) {
-    switch (mode) {
-        case WifiBandMode::BAND_2G: return "2g";
-        case WifiBandMode::BAND_5G: return "5g";
-        case WifiBandMode::AUTO: return "auto";
-    }
-    return "2g";
-}
-
-static int wifi5gChannelBit(uint8_t channel) {
-    switch (channel) {
-        case 36: return 1;
-        case 40: return 2;
-        case 44: return 3;
-        case 48: return 4;
-        case 52: return 5;
-        case 56: return 6;
-        case 60: return 7;
-        case 64: return 8;
-        case 100: return 9;
-        case 104: return 10;
-        case 108: return 11;
-        case 112: return 12;
-        case 116: return 13;
-        case 120: return 14;
-        case 124: return 15;
-        case 128: return 16;
-        case 132: return 17;
-        case 136: return 18;
-        case 140: return 19;
-        case 144: return 20;
-        case 149: return 21;
-        case 153: return 22;
-        case 157: return 23;
-        case 161: return 24;
-        case 165: return 25;
-        case 169: return 26;
-        case 173: return 27;
-        case 177: return 28;
-        default: return -1;
-    }
-}
-
-static bool isChannelAllowedByCountry(uint8_t channel) {
-    wifi_country_t country = {};
-    if (esp_wifi_get_country(&country) != ESP_OK) return true;
-
-    if (channel >= 1 && channel <= 14) {
-        if (country.nchan == 0) return true;
-        return channel >= country.schan &&
-               channel < (uint16_t)country.schan + (uint16_t)country.nchan;
-    }
-
-#if CONFIG_SOC_WIFI_SUPPORT_5G
-    if (!isWifi5GhzEnabled()) return false;
-    const int bit = wifi5gChannelBit(channel);
-    if (bit < 0) return false;
-    // A zero mask means the local regulatory rules allow the 5 GHz channels.
-    if (country.wifi_5g_channel_mask == 0) return true;
-    return (country.wifi_5g_channel_mask & (1u << bit)) != 0;
-#else
-    return false;
-#endif
-}
-
-static String regulatoryChannelError(uint8_t channel) {
-    char cc[4] = {0};
-    esp_wifi_get_country_code(cc);
-    String error = "channel ";
-    error += channel;
-    error += " is not allowed by regulatory country ";
-    error += (cc[0] ? cc : "CH");
-    return error;
-}
-
-static bool validateRegulatoryChannel(uint8_t channel, String& error) {
-    if (isChannelAllowedByCountry(channel)) return true;
-    error = regulatoryChannelError(channel);
-    return false;
-}
-
-static void appendAllowedWifiChannels(JsonDocument& doc) {
-    JsonArray channels2g = doc["allowed_2ghz_channels"].to<JsonArray>();
-    const uint8_t max2g = 14;
-    for (uint8_t channel = 1; channel <= max2g; channel++) {
-        if (isChannelAllowedByCountry(channel)) channels2g.add(channel);
-    }
-
-    JsonArray channels5g = doc["allowed_5ghz_channels"].to<JsonArray>();
-    if (isWifi5GhzEnabled()) {
-        for (uint8_t channel : WIFI_5G_CHANNELS) {
-            if (isChannelAllowedByCountry(channel)) channels5g.add(channel);
-        }
-    }
-}
-
-static void applyStoredWifiCountry() {
-    Preferences prefs;
-    String country = "CH";
-    if (prefs.begin("nrsuite", true)) {
-        country = prefs.getString("wifi_country", "CH");
-        prefs.end();
-    }
-    country.trim();
-    country.toUpperCase();
-    if (country.length() != 2) country = "CH";
-    const esp_err_t err = esp_wifi_set_country_code(country.c_str(), false);
-    if (err != ESP_OK) {
-        NRSUITE_DEBUG_PRINTF("WiFi country %s rejected: %s (%d)\n",
-                      country.c_str(), esp_err_to_name(err), (int)err);
-        esp_wifi_set_country_code("CH", false);
-    }
-}
-
 static bool configureWifiBand(
     const char* band,
     WifiBandMode& mode,
     String& error,
     bool applyHardwareMode = true
 ) {
-    const bool fiveSupported = isWifi5GhzEnabled();
+    const bool fiveSupported = wifi_channels::is5GhzEnabled();
 
     if (strcmp(band, "auto") == 0) {
         mode = fiveSupported ? WifiBandMode::AUTO : WifiBandMode::BAND_2G;
@@ -425,7 +281,7 @@ static void emitScanDiag(BridgeProtocol& proto, const char* stage,
     event["stage"] = stage;
     event["error"] = error ? error : "";
     event["count"] = count;
-    event["band"] = wifiBandModeName(bandMode);
+    event["band"] = wifi_channels::bandModeName(bandMode);
     event["wifi_mode"] = static_cast<int>(WiFi.getMode());
     event["channel"] = WiFi.channel();
     event["heap"] = ESP.getFreeHeap();
@@ -493,15 +349,15 @@ static int idf_scan_networks(
     uint32_t bitmap5g = 0;
     if (bandMode != WifiBandMode::BAND_5G) {
         for (uint8_t channel = 1; channel <= 14; ++channel) {
-            if (isChannelAllowedByCountry(channel)) {
+            if (regulatory::isChannelAllowedByCountry(channel)) {
                 bitmap2g |= (uint16_t)(1u << channel);
             }
         }
     }
-    if (isWifi5GhzEnabled() && bandMode != WifiBandMode::BAND_2G) {
-        for (uint8_t channel : WIFI_5G_CHANNELS) {
-            if (!isChannelAllowedByCountry(channel)) continue;
-            const int bit = wifi5gChannelBit(channel);
+    if (wifi_channels::is5GhzEnabled() && bandMode != WifiBandMode::BAND_2G) {
+        for (uint8_t channel : wifi_channels::k5GChannels) {
+            if (!regulatory::isChannelAllowedByCountry(channel)) continue;
+            const int bit = wifi_channels::channel5gBit(channel);
             if (bit > 0) bitmap5g |= (1u << bit);
         }
     }
@@ -530,7 +386,7 @@ static int idf_scan_networks(
     NRSUITE_DEBUG_PRINTF(
         "SCAN_WIFI: band=%s bitmap2g=0x%04X bitmap5g=0x%08X type=%s "
         "settle_ms=%lu dwell_ms=%u active=%u-%u passive=%u\n",
-        wifiBandModeName(bandMode),
+        wifi_channels::bandModeName(bandMode),
         bitmap2g,
         bitmap5g,
         cfg.scan_type == WIFI_SCAN_TYPE_PASSIVE ? "passive" : "active",
@@ -899,11 +755,11 @@ static void formatDeauthMultiMac(const uint8_t mac[6], char out[18]) {
 }
 
 static bool prepareDeauthMultiChannel(uint8_t channel, String& error) {
-    if (!isValidWifiChannel(channel)) {
+    if (!wifi_channels::isValidChannel(channel)) {
         error = "invalid channel";
         return false;
     }
-    if (!validateRegulatoryChannel(channel, error)) {
+    if (!regulatory::validateChannel(channel, error)) {
         return false;
     }
 
@@ -1626,12 +1482,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         JsonArray channelsArray = doc["args"]["channels"].as<JsonArray>();
         for (JsonVariant value : channelsArray) {
             const uint8_t channel = value.as<uint8_t>();
-            if (!isValidWifiChannel(channel)) {
+            if (!wifi_channels::isValidChannel(channel)) {
                 proto.sendResp(id, false, "invalid channel");
                 return;
             }
             String regulatoryError;
-            if (!validateRegulatoryChannel(channel, regulatoryError)) {
+            if (!regulatory::validateChannel(channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -1707,39 +1563,6 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
     }
 
-    // ── REGULATORY COUNTRY ────────────────────────────────────────────────
-    else if (strcmp(cmd, "SET_COUNTRY") == 0) {
-        String requested = doc["args"]["country"] | "";
-        requested.trim();
-        requested.toUpperCase();
-        if (requested.length() != 2) {
-            proto.sendResp(id, false, "country code must be two characters");
-            return;
-        }
-
-        const esp_err_t err = esp_wifi_set_country_code(requested.c_str(), false);
-        if (err != ESP_OK) {
-            String msg = "country rejected: ";
-            msg += esp_err_to_name(err);
-            proto.sendResp(id, false, msg.c_str());
-            return;
-        }
-
-        Preferences prefs;
-        if (prefs.begin("nrsuite", false)) {
-            prefs.putString("wifi_country", requested);
-            prefs.end();
-        }
-
-        JsonDocument resp;
-        resp["ok"] = true;
-        resp["country"] = requested;
-        appendAllowedWifiChannels(resp);
-        String json;
-        serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
-    }
-
     // ── STATUS ────────────────────────────────────────────────────────────
     else if (strcmp(cmd, "STATUS") == 0 || strcmp(cmd, "HEAP") == 0) {
         JsonDocument resp;
@@ -1771,7 +1594,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             strcpy(countryCode, "CH");
         }
         resp["country"] = countryCode;
-        appendAllowedWifiChannels(resp);
+        regulatory::appendAllowedWifiChannels(resp);
         JsonArray features = resp["features"].to<JsonArray>();
         features.add("wifi");
         features.add("wifi_2ghz");
@@ -2160,12 +1983,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             ok = sniffer.startHop(interval, allow5ghz);
         } else {
             uint8_t channel = doc["args"]["channel"] | 1;
-            if (!isValidWifiChannel(channel)) {
+            if (!wifi_channels::isValidChannel(channel)) {
                 proto.sendResp(id, false, "invalid channel");
                 return;
             }
             String regulatoryError;
-            if (!validateRegulatoryChannel(channel, regulatoryError)) {
+            if (!regulatory::validateChannel(channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -2212,12 +2035,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             ok = sniffer.startClientHop(interval, allow5ghz);
         } else {
             uint8_t channel = doc["args"]["channel"] | 1;
-            if (!isValidWifiChannel(channel)) {
+            if (!wifi_channels::isValidChannel(channel)) {
                 proto.sendResp(id, false, "invalid channel");
                 return;
             }
             String regulatoryError;
-            if (!validateRegulatoryChannel(channel, regulatoryError)) {
+            if (!regulatory::validateChannel(channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -2263,7 +2086,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         config.intervalMs = doc["args"]["interval_ms"] | 300;
         if (!config.hop) {
             String regulatoryError;
-            if (!validateRegulatoryChannel(config.channel, regulatoryError)) {
+            if (!regulatory::validateChannel(config.channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -2313,12 +2136,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
     // ── SET_CHANNEL ──────────────────────────────────────────────────────
     else if (strcmp(cmd, "SET_CHANNEL") == 0) {
         uint8_t channel = doc["args"]["channel"] | 1;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             proto.sendResp(id, false, "invalid channel");
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             proto.sendResp(id, false, regulatoryError.c_str());
             return;
         }
@@ -2418,7 +2241,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
                         ev["rssi"]     = records[i].rssi;
                         ev["security"] = authModeStr(records[i].authmode);
                         ev["wps"]      = (bool)records[i].wps;
-                        ev["band"]     = wifiBandForChannel(records[i].primary);
+                        ev["band"]     = wifi_channels::bandForChannel(records[i].primary);
                         proto.sendEvent("scan_ap", ev);
                         // Scan bursts can contain many AP frames back-to-back. On
                         // UART bridges a full TX queue was observed to corrupt or
@@ -2447,14 +2270,14 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             n,
             reportedCount,
             pullResults ? "yes" : "no",
-            wifiBandModeName(bandMode)
+            wifi_channels::bandModeName(bandMode)
         );
 
         JsonDocument resp;
         resp["ok"] = true;
         resp["count"] = reportedCount;
         resp["scanned"] = n;
-        resp["band"] = wifiBandModeName(bandMode);
+        resp["band"] = wifi_channels::bandModeName(bandMode);
         resp["dwell_ms"] = dwellMs;
         if (pullResults) {
             resp["scan_id"] = scanId;
@@ -2467,7 +2290,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 
         if (wasSniffing) {
             if (wasHopping) sniffer.startHop(300);
-            else sniffer.startFixed(prevChannel, isWifi5GhzEnabled());
+            else sniffer.startFixed(prevChannel, wifi_channels::is5GhzEnabled());
         }
     }
 
@@ -2546,12 +2369,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
                 proto.sendResp(id, false, "invalid target bssid");
                 return;
             }
-            if (!isValidWifiChannel(channel)) {
+            if (!wifi_channels::isValidChannel(channel)) {
                 proto.sendResp(id, false, "invalid target channel");
                 return;
             }
             String regulatoryError;
-            if (!validateRegulatoryChannel(channel, regulatoryError)) {
+            if (!regulatory::validateChannel(channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -2685,12 +2508,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         }
 
         uint8_t channel = args["channel"].as<uint8_t>() ? args["channel"].as<uint8_t>() : 1;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             proto.sendResp(id, false, "invalid channel");
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             proto.sendResp(id, false, regulatoryError.c_str());
             return;
         }
@@ -2799,12 +2622,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         }
 
         uint8_t channel = args["channel"].as<uint8_t>() ? args["channel"].as<uint8_t>() : 1;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             proto.sendResp(id, false, "invalid channel");
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             proto.sendResp(id, false, regulatoryError.c_str());
             return;
         }
@@ -2957,12 +2780,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         }
         const bool allow5ghz = bandMode != WifiBandMode::BAND_2G;
         uint8_t  channel    = args["channel"].as<uint8_t>() ? args["channel"].as<uint8_t>() : 1;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             proto.sendResp(id, false, "invalid channel");
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             proto.sendResp(id, false, regulatoryError.c_str());
             return;
         }
@@ -3065,7 +2888,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         resp["msg"]             = targetsHit > 0
             ? "channel deauth capture started"
             : "no valid deauth targets";
-        resp["band"]            = wifiBandModeName(bandMode);
+        resp["band"]            = wifi_channels::bandModeName(bandMode);
         resp["channel"]         = channel;
         resp["targets"]         = targetsHit;
         resp["requested_frames"] = requestedFrames;
@@ -3097,7 +2920,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         cfg.intervalMs = doc["args"]["interval_ms"] | 300;
         if (!cfg.hop) {
             String regulatoryError;
-            if (!validateRegulatoryChannel(cfg.channel, regulatoryError)) {
+            if (!regulatory::validateChannel(cfg.channel, regulatoryError)) {
                 proto.sendResp(id, false, regulatoryError.c_str());
                 return;
             }
@@ -3188,7 +3011,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 
         const char* ssid = doc["args"]["ssid"] | "Home Network";
         uint8_t channel = doc["args"]["channel"] | 6;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             JsonDocument resp;
             resp["ok"] = false;
             resp["error"] = "invalid_channel";
@@ -3199,7 +3022,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             char cc[4] = {0};
             esp_wifi_get_country_code(cc);
             JsonDocument resp;
@@ -3208,7 +3031,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             resp["msg"] = regulatoryError;
             resp["channel"] = channel;
             resp["country"] = cc[0] ? cc : "CH";
-            appendAllowedWifiChannels(resp);
+            regulatory::appendAllowedWifiChannels(resp);
             String json; serializeJson(resp, json);
             proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
             return;
@@ -3254,7 +3077,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
                 : (captureFailure ? "capture_start_failed" : "softap_start_failed");
             resp["msg"] = portalError.length() ? portalError : "softAP failed";
             resp["channel"] = channel;
-            appendAllowedWifiChannels(resp);
+            regulatory::appendAllowedWifiChannels(resp);
             String json; serializeJson(resp, json);
             proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
         }
@@ -4090,12 +3913,12 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 
         const char* ssidsRaw = doc["args"]["ssids"] | "";
         uint8_t  channel     = doc["args"]["channel"] | 1;
-        if (!isValidWifiChannel(channel)) {
+        if (!wifi_channels::isValidChannel(channel)) {
             proto.sendResp(id, false, "invalid channel");
             return;
         }
         String regulatoryError;
-        if (!validateRegulatoryChannel(channel, regulatoryError)) {
+        if (!regulatory::validateChannel(channel, regulatoryError)) {
             proto.sendResp(id, false, regulatoryError.c_str());
             return;
         }
@@ -4312,7 +4135,7 @@ void setup() {
     // clients, especially on classic ESP32 targets.
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
-    applyStoredWifiCountry();
+    regulatory::applyStoredWifiCountry();
 
     // Configure a hidden, protected AP so WIFI_IF_AP is always valid for TX
     // without exposing the Arduino default open ESP_XXXXXX SoftAP.
