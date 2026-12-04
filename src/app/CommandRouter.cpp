@@ -4,6 +4,7 @@
 #include "commands/system_commands.h"
 #include "commands/wifi_commands.h"
 #include "commands/deauth_commands.h"
+#include "commands/sniff_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -23,6 +24,13 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"DEAUTH_DETECT_START", handleDeauthDetectStartCommand},
     {"DEAUTH_DETECT_STOP", handleDeauthDetectStopCommand},
     {"DEAUTH_DETECT_STATUS", handleDeauthDetectStatusCommand},
+    {"START_SNIFF", handleStartSniffCommand},
+    {"STOP_SNIFF", handleStopSniffCommand},
+    {"START_CLIENT_DETECT", handleStartClientDetectCommand},
+    {"STOP_CLIENT_DETECT", handleStopClientDetectCommand},
+    {"START_HIDDEN_AP", handleStartHiddenApCommand},
+    {"STOP_HIDDEN_AP", handleStopHiddenApCommand},
+    {"HIDDEN_AP_FORCE_RECONNECT", handleHiddenApForceReconnectCommand},
 };
 }  // namespace
 
