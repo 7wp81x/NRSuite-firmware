@@ -22,7 +22,9 @@
 #include "network_mode.h"
 #include "remote_scan.h"
 #include "remote_handshake_capture.h"
+#include "app/AppContext.h"
 #include "app/CommandRouter.h"
+#include "core/RadioCoordinator.h"
 #include "core/regulatory.h"
 #include "core/wifi_channels.h"
 #include "core/wifi_band.h"
@@ -124,6 +126,37 @@ ScanResultStore scanResults;
 BleScanner bleScanner;
 BleProfile bleProfile;
 #endif
+
+AppContext appContext{
+    proto,
+    sniffer,
+    beacon,
+    deauthDetector,
+    hiddenApDetector,
+    mesh,
+    ld2450,
+    irRemote,
+    pn532Nfc,
+    wpsPixie,
+    wpsLockDetector,
+    wpsAttemptDetector,
+    scanResults,
+    wifiScanService,
+#if NRSUITE_ENABLE_PORTAL
+    &portal,
+#else
+    nullptr,
+#endif
+#if NRSUITE_ENABLE_NETWORK_MODE
+    &networkMode,
+#else
+    nullptr,
+#endif
+#ifdef ENABLE_BLE_HID
+    &bleScanner,
+    &bleProfile,
+#endif
+};
 
 // ── Persistent device ID ─────────────────────────────────────────────────────
 static String getDeviceId() {
@@ -631,53 +664,20 @@ static void runDeauthMultiBurst() {
     sendDeauthMultiStatsEvent("finished", false);
 }
 
-// Stop every radio/network subsystem before starting a new one.
-// Call this at the top of any CMD that touches Wi-Fi TX/RX.
-static void stopRadioModules() {
+
+static void stopDeauthLoopsForRadioTransition() {
     stopDeauthLoopAndWait();
     stopDeauthMultiLoopAndWait();
-    mesh.stop();
-    sniffer.stop();
-    deauthDetector.stop();
-    hiddenApDetector.stop();
-    beacon.stop();
-    #if NRSUITE_ENABLE_PORTAL
-    portal.stop();
-    #endif
-#if NRSUITE_ENABLE_NETWORK_MODE
-    networkMode.stop(false);
-#endif
-    wpsPixie.stop();
-    wpsAttemptDetector.stop();
-    esp_wifi_set_promiscuous(false);
 }
 
+// Radio transitions are owned by RadioCoordinator. main.cpp only supplies the
+// deauth task stop hooks until that domain is extracted.
 static void stopAllModules() {
-    pinBruteforce.stop();
-    ld2450.stop();
-    irRemote.stopRx();
-    irRemote.stopTx();
-    pn532Nfc.stopScan();
-    stopRadioModules();
-    #ifdef ENABLE_BLE_HID
-        bleProfile.stop();
-        bleScanner.stop();
-        BleHid::end();
-        blePinBruteforce.onBleEnded();
-    #endif
-    #if MSC_SUPPORTED
-        FileUpload::reset();
-    #endif
-    vTaskDelay(pdMS_TO_TICKS(120));
+    radioCoordinator.stopAllModules(appContext);
 }
 
 static void radioIdle() {
-    stopRadioModules();
-    #ifdef ENABLE_BLE_HID
-        bleProfile.stop();
-        bleScanner.stop();
-    #endif
-    vTaskDelay(pdMS_TO_TICKS(80));
+    radioCoordinator.idle(appContext);
 }
 
 #if defined(ENABLE_BLE_HID) && defined(NRSUITE_BLE_HEAP_DIAGNOSTIC)
@@ -944,7 +944,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         return;
     }
 
-    CommandContext commandContext{proto, stopAllModules, radioIdle, sniffer, scanResults, wifiScanService};
+    CommandContext commandContext{appContext, proto, stopAllModules, radioIdle, sniffer, scanResults, wifiScanService};
     if (dispatchRoutedCommand(id, doc, commandContext)) return;
 
     // ── MESH FOUNDATION ───────────────────────────────────────────────────
@@ -1740,22 +1740,6 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             bssid, client, channel, count, interval, reason
         );
         proto.sendResp(id, ok, ok ? "reconnect burst sent" : "hidden AP detector not active or TX failed");
-    }
-
-    // ── SET_CHANNEL ──────────────────────────────────────────────────────
-    else if (strcmp(cmd, "SET_CHANNEL") == 0) {
-        uint8_t channel = doc["args"]["channel"] | 1;
-        if (!wifi_channels::isValidChannel(channel)) {
-            proto.sendResp(id, false, "invalid channel");
-            return;
-        }
-        String regulatoryError;
-        if (!regulatory::validateChannel(channel, regulatoryError)) {
-            proto.sendResp(id, false, regulatoryError.c_str());
-            return;
-        }
-        bool ok = sniffer.setChannel(channel);
-        proto.sendResp(id, ok, ok ? "channel set" : "channel change failed");
     }
 
     // ── DEAUTH_MULTI ─────────────────────────────────────────────────────
@@ -3576,6 +3560,7 @@ void setup() {
     esp_wifi_set_promiscuous(false);
 
     // Initialise subsystems
+    radioCoordinator.setDeauthStopCallback(stopDeauthLoopsForRadioTransition);
     proto.begin();
     proto.onCmd(handleCmdWithMemoryLog);
     proto.onAck(handleAck);

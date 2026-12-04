@@ -10,8 +10,10 @@
 class WifiScanService;
 class ScanResultStore;
 class Sniffer;
+struct AppContext;
 
 struct CommandContext {
+    AppContext& app;
     BridgeProtocol& proto;
     void (*stopAllModules)();
     void (*radioIdle)();

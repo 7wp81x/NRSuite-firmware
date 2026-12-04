@@ -12,6 +12,7 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"STOP_ALL", handleStopAllCommand},
     {"SCAN_WIFI", handleWifiScanCommand},
     {"SCAN_RESULTS", handleScanResultsCommand},
+    {"SET_CHANNEL", handleSetChannelCommand},
 };
 }  // namespace
 

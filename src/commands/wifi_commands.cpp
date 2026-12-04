@@ -4,7 +4,9 @@
 
 #include "core/wifi_band.h"
 #include "core/wifi_channels.h"
+#include "core/regulatory.h"
 #include "modules/wifi_scan/WifiScanService.h"
+#include "protocol/Response.h"
 #include "scan_results.h"
 #include "sniffer.h"
 
@@ -110,5 +112,23 @@ bool handleScanResultsCommand(uint8_t id, JsonDocument& doc,
     context.proto.sendRaw(TYPE_RESP, id,
                           reinterpret_cast<const uint8_t*>(json.c_str()),
                           json.length());
+    return true;
+}
+
+bool handleSetChannelCommand(uint8_t id, JsonDocument& doc,
+                             CommandContext& context) {
+    const uint8_t channel = doc["args"]["channel"] | 1;
+    if (!wifi_channels::isValidChannel(channel)) {
+        context.proto.sendResp(id, false, "invalid channel");
+        return true;
+    }
+    String regulatoryError;
+    if (!regulatory::validateChannel(channel, regulatoryError)) {
+        context.proto.sendResp(id, false, regulatoryError.c_str());
+        return true;
+    }
+    const bool ok = context.sniffer.setChannel(channel);
+    if (ok) protocol_response::sendOk(context.proto, id, "channel set");
+    else protocol_response::sendError(context.proto, id, "channel change failed");
     return true;
 }
