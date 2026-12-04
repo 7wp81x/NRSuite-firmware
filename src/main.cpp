@@ -25,6 +25,7 @@
 #include "app/CommandRouter.h"
 #include "core/regulatory.h"
 #include "core/wifi_channels.h"
+#include "modules/wifi_scan/WifiScanService.h"
 #include "wifi_scan_utils.h"
 #include "wps_pixie.h"
 #include "wps_lock_detector.h"
@@ -118,7 +119,6 @@ WpsPixieManager wpsPixie;
 WpsLockDetector wpsLockDetector;
 WpsAttemptDetector wpsAttemptDetector;
 ScanResultStore scanResults;
-static uint32_t g_nextScanId = 1;
 #ifdef ENABLE_BLE_HID
 BleScanner bleScanner;
 BleProfile bleProfile;
@@ -244,333 +244,6 @@ static bool configureWifiBand(
         }
     #endif
     return true;
-}
-
-static bool g_wifiScanInProgress = false;
-static uint32_t g_lastWifiScanEndMs = 0;
-static uint16_t g_lastWifiScanGoodCount = 0;
-static uint32_t g_lastWifiScanGoodMs = 0;
-static constexpr uint32_t WIFI_SCAN_DEFAULT_SETTLE_MS = 900;
-static constexpr uint32_t WIFI_SCAN_MIN_SETTLE_MS = 250;
-static constexpr uint32_t WIFI_SCAN_MAX_SETTLE_MS = 5000;
-static constexpr uint16_t WIFI_SCAN_MIN_DWELL_MS = 200;
-static constexpr uint16_t WIFI_SCAN_MAX_DWELL_MS = 1000;
-static constexpr uint32_t WIFI_SCAN_LOW_RESULT_WINDOW_MS = 60000;
-static constexpr uint8_t WIFI_SCAN_MAX_ATTEMPTS = 3;
-
-#if defined(CONFIG_IDF_TARGET_ESP32)
-// Classic ESP32 scans are noticeably less reliable with short active dwell
-// times. Give each channel a full 500 ms by default.
-static constexpr uint16_t WIFI_SCAN_DEFAULT_DWELL_MS = 500;
-#else
-static constexpr uint16_t WIFI_SCAN_DEFAULT_DWELL_MS = 300;
-#endif
-
-static bool scanResultLooksLow(uint16_t count) {
-    if (count == 0) return true;
-    if (g_lastWifiScanGoodCount < 3) return false;
-    if (millis() - g_lastWifiScanGoodMs > WIFI_SCAN_LOW_RESULT_WINDOW_MS) return false;
-    uint16_t lowThreshold = g_lastWifiScanGoodCount / 2;
-    if (lowThreshold < 2) lowThreshold = 2;
-    return count < lowThreshold;
-}
-
-static void emitScanDiag(BridgeProtocol& proto, const char* stage,
-                         const char* error, int count, WifiBandMode bandMode) {
-    JsonDocument event;
-    event["stage"] = stage;
-    event["error"] = error ? error : "";
-    event["count"] = count;
-    event["band"] = wifi_channels::bandModeName(bandMode);
-    event["wifi_mode"] = static_cast<int>(WiFi.getMode());
-    event["channel"] = WiFi.channel();
-    event["heap"] = ESP.getFreeHeap();
-    proto.sendEvent("network_diag", event);
-}
-
-static void finishWifiScan(bool stopScan) {
-    if (stopScan) esp_wifi_scan_stop();
-    g_wifiScanInProgress = false;
-    g_lastWifiScanEndMs = millis();
-}
-
-// Returns the number of APs found, or -1 on failure. The caller must call
-// finishWifiScan() after reading records on success. A concurrent scan request
-// returns -2 without disturbing the active one.
-static int idf_scan_networks(
-    BridgeProtocol& proto,
-    WifiBandMode bandMode,
-    uint32_t settleMs,
-    uint16_t dwellMs,
-    bool preserveAp
-) {
-    (void)proto;
-
-    if (g_wifiScanInProgress) {
-        NRSUITE_DEBUG_PRINTLN("SCAN_WIFI: rejected because another scan is already in progress");
-        return -2;
-    }
-    g_wifiScanInProgress = true;
-
-    #if defined(CONFIG_IDF_TARGET_ESP32C5)
-        // Keep the radio in AUTO band mode so the idle 2.4 GHz helper SoftAP
-        // does not prevent the STA interface from scanning 5 GHz. The channel
-        // bitmap below restricts the scan to the requested band.
-        const esp_err_t bandErr = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
-        if (bandErr != ESP_OK) {
-            NRSUITE_DEBUG_PRINTF(
-                "SCAN_WIFI: failed to enable dual-band mode: %s (%d)\n",
-                esp_err_to_name(bandErr),
-                (int)bandErr
-            );
-            finishWifiScan(false);
-            return -1;
-        }
-        delay(80);
-    #endif
-
-    String preflightError;
-    if (!wifiScanPreflight(preserveAp, preflightError)) {
-        emitScanDiag(proto, "scan_preflight_failed", preflightError.c_str(), -1, bandMode);
-        finishWifiScan(false);
-        return -1;
-    }
-
-    settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
-    const uint32_t sinceLastScanMs = millis() - g_lastWifiScanEndMs;
-    if (sinceLastScanMs < settleMs) {
-        const uint32_t waitMs = settleMs - sinceLastScanMs;
-        NRSUITE_DEBUG_PRINTF("SCAN_WIFI: settling for %lu ms before scan\n",
-                      (unsigned long)waitMs);
-        delay(waitMs);
-    }
-
-    uint16_t bitmap2g = 0;
-    uint32_t bitmap5g = 0;
-    if (bandMode != WifiBandMode::BAND_5G) {
-        for (uint8_t channel = 1; channel <= 14; ++channel) {
-            if (regulatory::isChannelAllowedByCountry(channel)) {
-                bitmap2g |= (uint16_t)(1u << channel);
-            }
-        }
-    }
-    if (wifi_channels::is5GhzEnabled() && bandMode != WifiBandMode::BAND_2G) {
-        for (uint8_t channel : wifi_channels::k5GChannels) {
-            if (!regulatory::isChannelAllowedByCountry(channel)) continue;
-            const int bit = wifi_channels::channel5gBit(channel);
-            if (bit > 0) bitmap5g |= (1u << bit);
-        }
-    }
-
-    wifi_scan_config_t cfg = {};
-    cfg.ssid        = nullptr;
-    cfg.bssid       = nullptr;
-    cfg.channel     = 0;
-    cfg.show_hidden = true;
-    cfg.scan_type   = bandMode == WifiBandMode::BAND_5G
-        ? WIFI_SCAN_TYPE_PASSIVE
-        : WIFI_SCAN_TYPE_ACTIVE;
-    uint16_t activeMinMs = static_cast<uint16_t>(dwellMs / 2);
-    if (activeMinMs < 100) activeMinMs = 100;
-    cfg.scan_time.active.min = activeMinMs;
-    cfg.scan_time.active.max = dwellMs;
-    cfg.scan_time.passive = dwellMs;
-    cfg.channel_bitmap.ghz_2_channels = bitmap2g;
-    cfg.channel_bitmap.ghz_5_channels = bitmap5g;
-
-    wifi_scan_config_t fallbackCfg = cfg;
-    fallbackCfg.channel_bitmap.ghz_2_channels = 0;
-    fallbackCfg.channel_bitmap.ghz_5_channels = 0;
-    bool usingFallbackCfg = false;
-
-    NRSUITE_DEBUG_PRINTF(
-        "SCAN_WIFI: band=%s bitmap2g=0x%04X bitmap5g=0x%08X type=%s "
-        "settle_ms=%lu dwell_ms=%u active=%u-%u passive=%u\n",
-        wifi_channels::bandModeName(bandMode),
-        bitmap2g,
-        bitmap5g,
-        cfg.scan_type == WIFI_SCAN_TYPE_PASSIVE ? "passive" : "active",
-        (unsigned long)settleMs,
-        (unsigned)dwellMs,
-        (unsigned)cfg.scan_time.active.min,
-        (unsigned)cfg.scan_time.active.max,
-        (unsigned)cfg.scan_time.passive
-    );
-
-    for (uint8_t attempt = 1; attempt <= WIFI_SCAN_MAX_ATTEMPTS; ++attempt) {
-        // Clear any stale scan state left by a previous failed/aborted scan.
-        esp_wifi_scan_stop();
-        delay(50);
-
-        const uint32_t startedAt = millis();
-        NRSUITE_DEBUG_PRINTF("SCAN_WIFI: esp_wifi_scan_start attempt %u/%u\n",
-                      (unsigned)attempt, (unsigned)WIFI_SCAN_MAX_ATTEMPTS);
-        wifi_scan_config_t* activeCfg = usingFallbackCfg ? &fallbackCfg : &cfg;
-        esp_err_t err = esp_wifi_scan_start(activeCfg, true);
-        if (err != ESP_OK && !usingFallbackCfg) {
-            NRSUITE_DEBUG_PRINTF(
-                "SCAN_WIFI: bitmap scan failed: %s (%d); retrying without channel bitmap\n",
-                esp_err_to_name(err),
-                (int)err
-            );
-            emitScanDiag(proto, "scan_retry_plain", esp_err_to_name(err), -1, bandMode);
-            usingFallbackCfg = true;
-            esp_wifi_scan_stop();
-            delay(250);
-            activeCfg = &fallbackCfg;
-            err = esp_wifi_scan_start(activeCfg, true);
-        }
-        if (err != ESP_OK) {
-            NRSUITE_DEBUG_PRINTF(
-                "SCAN_WIFI: esp_wifi_scan_start attempt %u failed: %s (%d)\n",
-                (unsigned)attempt,
-                esp_err_to_name(err),
-                (int)err
-            );
-            if (attempt < WIFI_SCAN_MAX_ATTEMPTS) {
-                String retryError;
-                wifiScanPreflight(preserveAp, retryError);
-                esp_wifi_scan_stop();
-                delay(settleMs);
-                continue;
-            }
-            emitScanDiag(proto, "scan_start_failed", esp_err_to_name(err), -1, bandMode);
-            finishWifiScan(false);
-            return -1;
-        }
-
-        uint16_t count = 0;
-        err = esp_wifi_scan_get_ap_num(&count);
-        if (err != ESP_OK) {
-            NRSUITE_DEBUG_PRINTF(
-                "SCAN_WIFI: esp_wifi_scan_get_ap_num attempt %u failed: %s (%d)\n",
-                (unsigned)attempt,
-                esp_err_to_name(err),
-                (int)err
-            );
-            if (attempt < WIFI_SCAN_MAX_ATTEMPTS) {
-                esp_wifi_scan_stop();
-                delay(settleMs);
-                continue;
-            }
-            finishWifiScan(false);
-            return -1;
-        }
-
-        const bool lowResult = scanResultLooksLow(count);
-        NRSUITE_DEBUG_PRINTF(
-            "SCAN_WIFI: attempt %u complete in %lu ms, raw_count=%u "
-            "last_good=%u low_result=%s\n",
-            (unsigned)attempt,
-            (unsigned long)(millis() - startedAt),
-            (unsigned)count,
-            (unsigned)g_lastWifiScanGoodCount,
-            lowResult ? "yes" : "no"
-        );
-
-        if (lowResult && attempt < WIFI_SCAN_MAX_ATTEMPTS) {
-            NRSUITE_DEBUG_PRINTLN(
-                "SCAN_WIFI: empty/low result; retrying after settle"
-            );
-            esp_wifi_scan_stop();
-            delay(settleMs);
-            continue;
-        }
-        if (count > 0) {
-            g_lastWifiScanGoodCount = count;
-            g_lastWifiScanGoodMs = millis();
-        }
-        emitScanDiag(proto, "scan_complete", nullptr, (int)count, bandMode);
-        return (int)count;
-    }
-
-    finishWifiScan(false);
-    return -1;
-}
-
-static const char* authModeStr(wifi_auth_mode_t mode);
-
-namespace {
-uint32_t g_remoteWifiScanId = 0;
-size_t g_remoteWifiScanCount = 0;
-}
-
-bool runRemoteWifiScan(uint32_t settleMs, uint16_t dwellMs,
-                       uint32_t& scanId, size_t& resultCount, String& error) {
-    if (g_wifiScanInProgress) {
-        error = "scan_in_progress";
-        return false;
-    }
-
-    WifiBandMode bandMode = WifiBandMode::BAND_2G;
-    String bandError;
-    if (!configureWifiBand("2g", bandMode, bandError, false)) {
-        error = bandError;
-        return false;
-    }
-
-    settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
-    dwellMs = constrain(dwellMs, WIFI_SCAN_MIN_DWELL_MS, WIFI_SCAN_MAX_DWELL_MS);
-    const int n = idf_scan_networks(proto, bandMode, settleMs, dwellMs, true);
-    if (n == -2) {
-        error = "scan_in_progress";
-        return false;
-    }
-    if (n < 0) {
-        error = "scan_failed";
-        return false;
-    }
-
-    scanId = g_nextScanId++;
-    scanResults.begin(ScanResultStore::Kind::Wifi, scanId);
-    size_t stored = 0;
-    if (n > 0) {
-        uint16_t count = static_cast<uint16_t>(n);
-        wifi_ap_record_t* records = static_cast<wifi_ap_record_t*>(
-            malloc(count * sizeof(wifi_ap_record_t)));
-        if (records) {
-            esp_err_t recordsErr = esp_wifi_scan_get_ap_records(&count, records);
-            if (recordsErr == ESP_OK) {
-                for (int i = 0; i < count; ++i) {
-                    if (records[i].primary >= 36) continue;
-                    ScanResultStore::Record result;
-                    memcpy(result.ssid, records[i].ssid, sizeof(result.ssid));
-                    result.ssid[sizeof(result.ssid) - 1] = '\0';
-                    memcpy(result.bssid, records[i].bssid, sizeof(result.bssid));
-                    result.channel = records[i].primary;
-                    result.rssi = records[i].rssi;
-                    strncpy(result.security, authModeStr(records[i].authmode),
-                            sizeof(result.security) - 1);
-                    result.band = 0;
-                    result.lastSeenMs = millis();
-                    if (scanResults.add(result)) ++stored;
-                }
-            }
-            free(records);
-        }
-    }
-    finishWifiScan(true);
-    g_remoteWifiScanId = scanId;
-    g_remoteWifiScanCount = stored;
-    resultCount = stored;
-    return true;
-}
-
-uint32_t remoteWifiScanId() {
-    return g_remoteWifiScanId;
-}
-
-size_t remoteWifiScanCount() {
-    return g_remoteWifiScanCount;
-}
-
-size_t appendRemoteWifiScanResults(JsonArray& out, size_t offset, size_t limit,
-                                   size_t& nextOffset) {
-    if (g_remoteWifiScanId == 0 || !scanResults.matches(g_remoteWifiScanId)) {
-        nextOffset = offset;
-        return 0;
-    }
-    return scanResults.appendResults(out, offset, limit, nextOffset);
 }
 
 static bool parseMac(const char* str, uint8_t out[6]) {
@@ -1001,21 +674,6 @@ static void runDeauthMultiBurst() {
     sendDeauthMultiStatsEvent("finished", false);
 }
 
-static const char* authModeStr(wifi_auth_mode_t mode) {
-    switch (mode) {
-        case WIFI_AUTH_OPEN:            return "OPEN";
-        case WIFI_AUTH_WEP:             return "WEP";
-        case WIFI_AUTH_WPA_PSK:         return "WPA-PSK";
-        case WIFI_AUTH_WPA2_PSK:        return "WPA2-PSK";
-        case WIFI_AUTH_WPA_WPA2_PSK:    return "WPA/WPA2-PSK";
-        case WIFI_AUTH_WPA2_ENTERPRISE: return "WPA2-ENTERPRISE";
-        case WIFI_AUTH_WPA3_PSK:        return "WPA3-PSK";
-        case WIFI_AUTH_WPA2_WPA3_PSK:   return "WPA2/WPA3-PSK";
-        case WIFI_AUTH_WAPI_PSK:        return "WAPI-PSK";
-        default:                        return "UNKNOWN";
-    }
-}
-
 // Stop every radio/network subsystem before starting a new one.
 // Call this at the top of any CMD that touches Wi-Fi TX/RX.
 static void stopRadioModules() {
@@ -1437,7 +1095,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const bool includeNonWps = doc["args"]["include_non_wps"] | false;
         uint32_t scanId = 0;
         if (pullResults) {
-            scanId = g_nextScanId++;
+            scanId = wifiScanService.nextScanId();
             scanResults.begin(ScanResultStore::Kind::Wps, scanId);
         }
         radioIdle();
@@ -2145,9 +1803,9 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 
     // ── SCAN_WIFI ─────────────────────────────────────────────────────────
     else if (strcmp(cmd, "SCAN_WIFI") == 0) {
-        bool wasSniffing = sniffer.active();
-        uint8_t prevChannel = sniffer.channel();
-        bool wasHopping = sniffer.hopping();
+        const bool wasSniffing = sniffer.active();
+        const uint8_t previousChannel = sniffer.channel();
+        const bool wasHopping = sniffer.hopping();
 
         radioIdle();
 
@@ -2159,132 +1817,50 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             return;
         }
 
-        uint32_t settleMs = doc["args"]["settle_ms"] | WIFI_SCAN_DEFAULT_SETTLE_MS;
-        settleMs = constrain(settleMs, WIFI_SCAN_MIN_SETTLE_MS, WIFI_SCAN_MAX_SETTLE_MS);
-        uint16_t dwellMs = doc["args"]["dwell_ms"] | WIFI_SCAN_DEFAULT_DWELL_MS;
-        dwellMs = constrain(dwellMs, WIFI_SCAN_MIN_DWELL_MS, WIFI_SCAN_MAX_DWELL_MS);
-        int n = idf_scan_networks(proto, bandMode, settleMs, dwellMs, false);
-        if (n == -2) {
+        WifiScanService::ScanOptions options;
+        options.bandMode = bandMode;
+        options.settleMs = constrain(
+            doc["args"]["settle_ms"] | WifiScanService::kDefaultSettleMs,
+            WifiScanService::kMinSettleMs,
+            WifiScanService::kMaxSettleMs);
+        options.dwellMs = constrain(
+            doc["args"]["dwell_ms"] | WifiScanService::kDefaultDwellMs,
+            WifiScanService::kMinDwellMs,
+            WifiScanService::kMaxDwellMs);
+        options.pullResults = doc["args"]["pull_results"] | false;
+
+        const WifiScanService::ScanOutcome outcome =
+            wifiScanService.scan(proto, scanResults, options);
+        if (outcome.alreadyRunning) {
             proto.sendResp(id, false, "scan already in progress");
             return;
         }
-        if (n < 0) {
-            emitScanDiag(proto, "scan_failed", "scan_failed", n, bandMode);
+        if (!outcome.ok) {
             proto.sendResp(id, false, "scan failed");
             return;
         }
 
-        const bool pullResults = doc["args"]["pull_results"] | false;
-        uint32_t scanId = 0;
-        if (pullResults) {
-            scanId = g_nextScanId++;
-            scanResults.begin(ScanResultStore::Kind::Wifi, scanId);
-        }
-
-        int emittedCount = 0;
-        int storedCount = 0;
-        if (n > 0) {
-            uint16_t count = (uint16_t)n;
-            wifi_ap_record_t* records = (wifi_ap_record_t*)malloc(
-                count * sizeof(wifi_ap_record_t));
-
-            esp_err_t recordsErr = records
-                ? esp_wifi_scan_get_ap_records(&count, records)
-                : ESP_ERR_NO_MEM;
-            if (recordsErr == ESP_OK) {
-                for (int i = 0; i < count; i++) {
-                    // The C5 scan bitmap can still return both bands in some
-                    // IDF/board states. Enforce the requested band here so the
-                    // app never receives cross-band results for an explicit
-                    // 2.4/5 GHz scan.
-                    if (bandMode == WifiBandMode::BAND_2G && records[i].primary >= 36) {
-                        continue;
-                    }
-                    if (bandMode == WifiBandMode::BAND_5G && records[i].primary < 36) {
-                        continue;
-                    }
-
-                    char bssid_str[18];
-                    snprintf(bssid_str, sizeof(bssid_str),
-                             "%02X:%02X:%02X:%02X:%02X:%02X",
-                             records[i].bssid[0], records[i].bssid[1],
-                             records[i].bssid[2], records[i].bssid[3],
-                             records[i].bssid[4], records[i].bssid[5]);
-
-                    if (pullResults) {
-                        ScanResultStore::Record result;
-                        memcpy(result.ssid, records[i].ssid, sizeof(result.ssid));
-                        result.ssid[sizeof(result.ssid) - 1] = '\0';
-                        memcpy(result.bssid, records[i].bssid, sizeof(result.bssid));
-                        result.channel = records[i].primary;
-                        result.rssi = records[i].rssi;
-                        strncpy(
-                            result.security,
-                            authModeStr(records[i].authmode),
-                            sizeof(result.security) - 1
-                        );
-                        result.security[sizeof(result.security) - 1] = '\0';
-                        result.wps = (bool)records[i].wps;
-                        result.band = records[i].primary >= 36 ? 1 : 0;
-                        if (scanResults.add(result)) storedCount++;
-                    } else {
-                        JsonDocument ev;
-                        ev["ssid"]     = (char*)records[i].ssid;
-                        ev["bssid"]    = bssid_str;
-                        ev["channel"]  = records[i].primary;
-                        ev["rssi"]     = records[i].rssi;
-                        ev["security"] = authModeStr(records[i].authmode);
-                        ev["wps"]      = (bool)records[i].wps;
-                        ev["band"]     = wifi_channels::bandForChannel(records[i].primary);
-                        proto.sendEvent("scan_ap", ev);
-                        // Scan bursts can contain many AP frames back-to-back. On
-                        // UART bridges a full TX queue was observed to corrupt or
-                        // drop event frames, so drain each frame before queueing
-                        // the next one.
-                        proto.flushActive();
-                        delay(2);
-                        emittedCount++;
-                    }
-                }
-            } else {
-                NRSUITE_DEBUG_PRINTF(
-                    "SCAN_WIFI: esp_wifi_scan_get_ap_records failed: %s (%d), records=%s\n",
-                    esp_err_to_name(recordsErr),
-                    (int)recordsErr,
-                    records ? "allocated" : "malloc-failed"
-                );
-            }
-            free(records);
-        }
-
-        finishWifiScan(true);
-        const int reportedCount = pullResults ? storedCount : emittedCount;
-        NRSUITE_DEBUG_PRINTF(
-            "SCAN_WIFI: response raw_count=%d reported_count=%d pull=%s band=%s\n",
-            n,
-            reportedCount,
-            pullResults ? "yes" : "no",
-            wifi_channels::bandModeName(bandMode)
-        );
-
         JsonDocument resp;
         resp["ok"] = true;
-        resp["count"] = reportedCount;
-        resp["scanned"] = n;
+        resp["count"] = outcome.reportedCount;
+        resp["scanned"] = outcome.rawCount;
         resp["band"] = wifi_channels::bandModeName(bandMode);
-        resp["dwell_ms"] = dwellMs;
-        if (pullResults) {
-            resp["scan_id"] = scanId;
+        resp["dwell_ms"] = options.dwellMs;
+        if (options.pullResults) {
+            resp["scan_id"] = outcome.scanId;
             resp["kind"] = "wifi";
-            resp["truncated"] = n > reportedCount;
+            resp["truncated"] = outcome.truncated;
         }
-        String json; serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
-
+        String json;
+        serializeJson(resp, json);
+        proto.sendRaw(TYPE_RESP, id,
+                      reinterpret_cast<const uint8_t*>(json.c_str()),
+                      json.length());
 
         if (wasSniffing) {
             if (wasHopping) sniffer.startHop(300);
-            else sniffer.startFixed(prevChannel, wifi_channels::is5GhzEnabled());
+            else sniffer.startFixed(previousChannel,
+                                    wifi_channels::is5GhzEnabled());
         }
     }
 
