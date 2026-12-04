@@ -22,6 +22,7 @@
 #include "network_mode.h"
 #include "remote_scan.h"
 #include "remote_handshake_capture.h"
+#include "app/CommandRouter.h"
 #include "wifi_scan_utils.h"
 #include "wps_pixie.h"
 #include "wps_lock_detector.h"
@@ -1472,6 +1473,9 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         return;
     }
 
+    CommandContext commandContext{proto};
+    if (dispatchRoutedCommand(id, doc, commandContext)) return;
+
     // ── MESH FOUNDATION ───────────────────────────────────────────────────
     if (strncmp(cmd, "MESH_", 5) == 0) {
         if (strcmp(cmd, "MESH_ACTIVATE") == 0) {
@@ -1481,31 +1485,8 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         return;
     }
 
-    // ── PING ──────────────────────────────────────────────────────────────
-    if (strcmp(cmd, "PING") == 0) {
-        JsonDocument resp;
-        resp["ok"] = true;
-        resp["msg"] = "pong";
-        resp["transport"] = proto.activeTransportName();
-        String json;
-        serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
-    }
-
-    // ── EXPLICIT DEVICE REBOOT ────────────────────────────────────────────
-    else if (strcmp(cmd, "REBOOT") == 0) {
-        // Reboot is never automatic. Acknowledge first, drain the active
-        // transport, and then restart so the app can surface deterministic
-        // feedback before USB re-enumerates.
-        proto.sendResp(id, true, "rebooting");
-        proto.flushActive();
-        delay(250);
-        ESP.restart();
-        return;
-    }
-
     // ── WPS PIXIE DUST ────────────────────────────────────────────────────
-    else if (strcmp(cmd, "WPS_PIXIE_ATTEMPT") == 0) {
+    if (strcmp(cmd, "WPS_PIXIE_ATTEMPT") == 0) {
         if (!wpsPixieSupported()) {
             proto.sendResp(id, false, "wps_pixie_not_supported");
             return;
