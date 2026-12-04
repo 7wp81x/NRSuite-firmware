@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "commands/system_commands.h"
+#include "commands/wifi_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -9,6 +10,8 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"REBOOT", handleRebootCommand},
     {"SET_COUNTRY", handleSetCountryCommand},
     {"STOP_ALL", handleStopAllCommand},
+    {"SCAN_WIFI", handleWifiScanCommand},
+    {"SCAN_RESULTS", handleScanResultsCommand},
 };
 }  // namespace
 

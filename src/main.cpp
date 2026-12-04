@@ -25,6 +25,7 @@
 #include "app/CommandRouter.h"
 #include "core/regulatory.h"
 #include "core/wifi_channels.h"
+#include "core/wifi_band.h"
 #include "modules/wifi_scan/WifiScanService.h"
 #include "wifi_scan_utils.h"
 #include "wps_pixie.h"
@@ -201,50 +202,6 @@ static bool readChipTemperatureC(float&) {
 static uint16_t g_lastHtmlSeq = 0xFFFF;
 #endif
 
-
-static bool configureWifiBand(
-    const char* band,
-    WifiBandMode& mode,
-    String& error,
-    bool applyHardwareMode = true
-) {
-    const bool fiveSupported = wifi_channels::is5GhzEnabled();
-
-    if (strcmp(band, "auto") == 0) {
-        mode = fiveSupported ? WifiBandMode::AUTO : WifiBandMode::BAND_2G;
-    } else if (strcmp(band, "2g") == 0 || strcmp(band, "2.4g") == 0) {
-        mode = WifiBandMode::BAND_2G;
-    } else if (strcmp(band, "5g") == 0) {
-        if (!fiveSupported) {
-            error = "5 GHz is not enabled in this firmware build";
-            return false;
-        }
-        mode = WifiBandMode::BAND_5G;
-    } else {
-        error = "unsupported band";
-        return false;
-    }
-
-    #if defined(CONFIG_IDF_TARGET_ESP32C5)
-        if (applyHardwareMode) {
-            esp_err_t err;
-            if (mode == WifiBandMode::AUTO) {
-                err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
-            } else if (mode == WifiBandMode::BAND_5G) {
-                err = esp_wifi_set_band_mode(WIFI_BAND_MODE_5G_ONLY);
-            } else {
-                err = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY);
-            }
-            if (err != ESP_OK) {
-                error = "band mode setup failed: ";
-                error += esp_err_to_name(err);
-                return false;
-            }
-            delay(80);
-        }
-    #endif
-    return true;
-}
 
 static bool parseMac(const char* str, uint8_t out[6]) {
     if (!str || !str[0]) return false;
@@ -439,7 +396,7 @@ static bool prepareDeauthMultiChannel(uint8_t channel, String& error) {
     const char* band = channel <= 14 ? "2g" : "5g";
     WifiBandMode bandMode = WifiBandMode::BAND_2G;
     String bandError;
-    if (!configureWifiBand(band, bandMode, bandError)) {
+    if (!wifi_band::configure(band, bandMode, bandError)) {
         error = bandError;
         return false;
     }
@@ -987,7 +944,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         return;
     }
 
-    CommandContext commandContext{proto, stopAllModules};
+    CommandContext commandContext{proto, stopAllModules, radioIdle, sniffer, scanResults, wifiScanService};
     if (dispatchRoutedCommand(id, doc, commandContext)) return;
 
     // ── MESH FOUNDATION ───────────────────────────────────────────────────
@@ -1085,7 +1042,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -1130,7 +1087,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -1614,7 +1571,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -1674,7 +1631,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -1725,7 +1682,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -1799,114 +1756,6 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         }
         bool ok = sniffer.setChannel(channel);
         proto.sendResp(id, ok, ok ? "channel set" : "channel change failed");
-    }
-
-    // ── SCAN_WIFI ─────────────────────────────────────────────────────────
-    else if (strcmp(cmd, "SCAN_WIFI") == 0) {
-        const bool wasSniffing = sniffer.active();
-        const uint8_t previousChannel = sniffer.channel();
-        const bool wasHopping = sniffer.hopping();
-
-        radioIdle();
-
-        const char* band = doc["args"]["band"] | "auto";
-        WifiBandMode bandMode = WifiBandMode::BAND_2G;
-        String bandError;
-        if (!configureWifiBand(band, bandMode, bandError, false)) {
-            proto.sendResp(id, false, bandError.c_str());
-            return;
-        }
-
-        WifiScanService::ScanOptions options;
-        options.bandMode = bandMode;
-        options.settleMs = constrain(
-            doc["args"]["settle_ms"] | WifiScanService::kDefaultSettleMs,
-            WifiScanService::kMinSettleMs,
-            WifiScanService::kMaxSettleMs);
-        options.dwellMs = constrain(
-            doc["args"]["dwell_ms"] | WifiScanService::kDefaultDwellMs,
-            WifiScanService::kMinDwellMs,
-            WifiScanService::kMaxDwellMs);
-        options.pullResults = doc["args"]["pull_results"] | false;
-
-        const WifiScanService::ScanOutcome outcome =
-            wifiScanService.scan(proto, scanResults, options);
-        if (outcome.alreadyRunning) {
-            proto.sendResp(id, false, "scan already in progress");
-            return;
-        }
-        if (!outcome.ok) {
-            proto.sendResp(id, false, "scan failed");
-            return;
-        }
-
-        JsonDocument resp;
-        resp["ok"] = true;
-        resp["count"] = outcome.reportedCount;
-        resp["scanned"] = outcome.rawCount;
-        resp["band"] = wifi_channels::bandModeName(bandMode);
-        resp["dwell_ms"] = options.dwellMs;
-        if (options.pullResults) {
-            resp["scan_id"] = outcome.scanId;
-            resp["kind"] = "wifi";
-            resp["truncated"] = outcome.truncated;
-        }
-        String json;
-        serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id,
-                      reinterpret_cast<const uint8_t*>(json.c_str()),
-                      json.length());
-
-        if (wasSniffing) {
-            if (wasHopping) sniffer.startHop(300);
-            else sniffer.startFixed(previousChannel,
-                                    wifi_channels::is5GhzEnabled());
-        }
-    }
-
-    // ── SCAN_RESULTS ──────────────────────────────────────────────────────
-    // Pull-based retrieval for SCAN_WIFI/WPS_LOCK_SCAN snapshots. Each chunk
-    // is small, offset-addressed, and carries a CRC over the deterministic
-    // canonical result fields so the app can retry corrupt/missing chunks.
-    else if (strcmp(cmd, "SCAN_RESULTS") == 0) {
-        const uint32_t scanId = doc["args"]["scan_id"] | 0;
-        const size_t offset = doc["args"]["offset"] | 0;
-        uint16_t limit = doc["args"]["limit"] | ScanResultStore::kDefaultChunkLimit;
-        if (limit == 0) limit = ScanResultStore::kDefaultChunkLimit;
-        if (limit > ScanResultStore::kMaxChunkLimit) {
-            limit = ScanResultStore::kMaxChunkLimit;
-        }
-
-        if (scanId == 0 || !scanResults.matches(scanId)) {
-            proto.sendResp(id, false, "scan result snapshot not found");
-            return;
-        }
-        if (offset > scanResults.count()) {
-            proto.sendResp(id, false, "scan result offset out of range");
-            return;
-        }
-
-        JsonDocument resp;
-        resp["ok"] = true;
-        resp["scan_id"] = scanId;
-        resp["kind"] = scanResults.kindName();
-        resp["offset"] = (uint32_t)offset;
-        resp["limit"] = limit;
-        resp["total"] = (uint32_t)scanResults.count();
-        resp["crc32"] = scanResults.crc32ForRange(offset, limit);
-        JsonArray results = resp["results"].to<JsonArray>();
-        size_t nextOffset = offset;
-        const size_t chunkCount = scanResults.appendResults(
-            results,
-            offset,
-            limit,
-            nextOffset
-        );
-        resp["count"] = (uint32_t)chunkCount;
-        resp["next_offset"] = (uint32_t)nextOffset;
-        String json;
-        serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
     }
 
     // ── DEAUTH_MULTI ─────────────────────────────────────────────────────
@@ -2072,7 +1921,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = args["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -2186,7 +2035,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = args["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -2344,7 +2193,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = args["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -2477,7 +2326,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -2574,7 +2423,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }
@@ -3476,7 +3325,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         const char* band = doc["args"]["band"] | "auto";
         WifiBandMode bandMode = WifiBandMode::BAND_2G;
         String bandError;
-        if (!configureWifiBand(band, bandMode, bandError)) {
+        if (!wifi_band::configure(band, bandMode, bandError)) {
             proto.sendResp(id, false, bandError.c_str());
             return;
         }

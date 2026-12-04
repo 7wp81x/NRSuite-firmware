@@ -3,10 +3,21 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "BridgeProtocol.h"
+#include "sniffer.h"
+#include "scan_results.h"
+#include "modules/wifi_scan/WifiScanService.h"
+
+class WifiScanService;
+class ScanResultStore;
+class Sniffer;
 
 struct CommandContext {
     BridgeProtocol& proto;
     void (*stopAllModules)();
+    void (*radioIdle)();
+    Sniffer& sniffer;
+    ScanResultStore& scanResults;
+    WifiScanService& wifiScan;
 };
 
 using RoutedCommandHandler = bool (*)(uint8_t id, JsonDocument& doc,
