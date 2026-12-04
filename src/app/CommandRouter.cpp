@@ -5,6 +5,7 @@
 #include "commands/wifi_commands.h"
 #include "commands/deauth_commands.h"
 #include "commands/sniff_commands.h"
+#include "commands/wps_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -31,6 +32,13 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"START_HIDDEN_AP", handleStartHiddenApCommand},
     {"STOP_HIDDEN_AP", handleStopHiddenApCommand},
     {"HIDDEN_AP_FORCE_RECONNECT", handleHiddenApForceReconnectCommand},
+    {"WPS_PIXIE_ATTEMPT", handleWpsPixieAttemptCommand},
+    {"WPS_PIXIE_CONTINUE", handleWpsPixieContinueCommand},
+    {"WPS_PIXIE_STOP", handleWpsPixieStopCommand},
+    {"WPS_LOCK_SCAN", handleWpsLockScanCommand},
+    {"WPS_ATTEMPT_DETECT_START", handleWpsAttemptDetectStartCommand},
+    {"WPS_ATTEMPT_DETECT_STOP", handleWpsAttemptDetectStopCommand},
+    {"WPS_ATTEMPT_DETECT_STATUS", handleWpsAttemptDetectStatusCommand},
 };
 }  // namespace
 
