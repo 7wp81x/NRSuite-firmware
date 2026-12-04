@@ -3,6 +3,7 @@
 #include <cstring>
 #include "commands/system_commands.h"
 #include "commands/wifi_commands.h"
+#include "commands/deauth_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -13,6 +14,15 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"SCAN_WIFI", handleWifiScanCommand},
     {"SCAN_RESULTS", handleScanResultsCommand},
     {"SET_CHANNEL", handleSetChannelCommand},
+    {"DEAUTH", handleDeauthCommand},
+    {"DEAUTH_CAPTURE", handleDeauthCommand},
+    {"DEAUTH_BURST", handleDeauthBurstCommand},
+    {"DEAUTH_MULTI", handleDeauthMultiCommand},
+    {"DEAUTH_STOP", handleDeauthStopCommand},
+    {"DEAUTH_CHANNEL_CAPTURE", handleDeauthChannelCaptureCommand},
+    {"DEAUTH_DETECT_START", handleDeauthDetectStartCommand},
+    {"DEAUTH_DETECT_STOP", handleDeauthDetectStopCommand},
+    {"DEAUTH_DETECT_STATUS", handleDeauthDetectStatusCommand},
 };
 }  // namespace
 
