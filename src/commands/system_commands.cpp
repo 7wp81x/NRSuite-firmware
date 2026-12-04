@@ -64,3 +64,11 @@ bool handleSetCountryCommand(uint8_t id, JsonDocument& doc,
         json.length());
     return true;
 }
+
+bool handleStopAllCommand(uint8_t id, JsonDocument& doc,
+                          CommandContext& context) {
+    (void)doc;
+    context.stopAllModules();
+    context.proto.sendResp(id, true, "all modules stopped");
+    return true;
+}

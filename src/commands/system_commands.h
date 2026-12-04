@@ -8,3 +8,4 @@ bool handlePingCommand(uint8_t id, JsonDocument& doc, CommandContext& context);
 bool handleRebootCommand(uint8_t id, JsonDocument& doc, CommandContext& context);
 
 bool handleSetCountryCommand(uint8_t id, JsonDocument& doc, CommandContext& context);
+bool handleStopAllCommand(uint8_t id, JsonDocument& doc, CommandContext& context);

@@ -8,6 +8,7 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"PING", handlePingCommand},
     {"REBOOT", handleRebootCommand},
     {"SET_COUNTRY", handleSetCountryCommand},
+    {"STOP_ALL", handleStopAllCommand},
 };
 }  // namespace
 

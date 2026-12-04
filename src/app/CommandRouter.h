@@ -6,6 +6,7 @@
 
 struct CommandContext {
     BridgeProtocol& proto;
+    void (*stopAllModules)();
 };
 
 using RoutedCommandHandler = bool (*)(uint8_t id, JsonDocument& doc,

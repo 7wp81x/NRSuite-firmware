@@ -1329,7 +1329,7 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
         return;
     }
 
-    CommandContext commandContext{proto};
+    CommandContext commandContext{proto, stopAllModules};
     if (dispatchRoutedCommand(id, doc, commandContext)) return;
 
     // ── MESH FOUNDATION ───────────────────────────────────────────────────
@@ -1766,12 +1766,6 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
             serializeJson(resp, json);
             proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
         }
-    }
-
-    // ── STOP_ALL ──────────────────────────────────────────────────────────
-    else if (strcmp(cmd, "STOP_ALL") == 0) {
-        stopAllModules();
-        proto.sendResp(id, true, "all modules stopped");
     }
 
 #if NRSUITE_ENABLE_NETWORK_MODE
