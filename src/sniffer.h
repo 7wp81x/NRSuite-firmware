@@ -49,6 +49,8 @@ public:
     bool startDnsHijack(uint8_t channel, bool include5ghz = false);
     bool startRemoteCaptureFixed(uint8_t channel, bool include5ghz = false);
     void stop();
+    /** Release dynamically allocated PCAP/client queues after a capture. */
+    void releaseCaptureQueues();
     bool setChannel(uint8_t channel);
 
     void setEapolFilter(bool enable, const uint8_t bssid[6] = nullptr, bool allBeacons = false);
