@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "core/wifi_channels.h"
 
 /**
  * Dedicated remote WiFi scan entry point.
@@ -11,7 +12,7 @@
  * radioIdle(). It scans while the Remote Mode AP is active and stores a bounded
  * result snapshot for authenticated HTTP polling.
  */
-bool runRemoteWifiScan(uint32_t settleMs, uint16_t dwellMs,
+bool runRemoteWifiScan(WifiBandMode bandMode, uint32_t settleMs, uint16_t dwellMs,
                        uint32_t& scanId, size_t& resultCount, String& error);
 uint32_t remoteWifiScanId();
 size_t remoteWifiScanCount();

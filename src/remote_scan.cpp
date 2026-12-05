@@ -6,10 +6,10 @@
 extern BridgeProtocol proto;
 extern ScanResultStore scanResults;
 
-bool runRemoteWifiScan(uint32_t settleMs, uint16_t dwellMs,
+bool runRemoteWifiScan(WifiBandMode bandMode, uint32_t settleMs, uint16_t dwellMs,
                        uint32_t& scanId, size_t& resultCount, String& error) {
-    return wifiScanService.runRemote(proto, scanResults, settleMs, dwellMs,
-                                     scanId, resultCount, error);
+    return wifiScanService.runRemote(proto, scanResults, bandMode, settleMs,
+                                     dwellMs, scanId, resultCount, error);
 }
 
 uint32_t remoteWifiScanId() {

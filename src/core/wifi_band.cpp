@@ -18,23 +18,46 @@ bool configure(const char* band, WifiBandMode& mode, String& error,
 
 #if defined(CONFIG_IDF_TARGET_ESP32C5)
     if (applyHardwareMode) {
-        esp_err_t err;
-        if (mode == WifiBandMode::AUTO) {
-            err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
-        } else if (mode == WifiBandMode::BAND_5G) {
-            err = esp_wifi_set_band_mode(WIFI_BAND_MODE_5G_ONLY);
-        } else {
-            err = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY);
+        // Keep the radio in AUTO mode and let channel selection choose the
+        // band. This is the IDF-recommended sequence for C5 and avoids
+        // breaking an already-started APSTA interface when moving between
+        // 2.4 GHz and 5 GHz operations.
+        esp_err_t err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+        if (err != ESP_OK && err != ESP_ERR_WIFI_STATE) {
+            error = "band mode setup failed: ";
+            error += esp_err_to_name(err);
+            return false;
         }
-        if (err != ESP_OK) {
+        delay(40);
+    }
+#else
+    (void)applyHardwareMode;
+#endif
+    return true;
+}
+
+bool prepareForChannel(uint8_t channel, String& error) {
+    if (!wifi_channels::isValidChannel(channel)) {
+        error = "invalid channel";
+        return false;
+    }
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+    wifi_band_mode_t current = WIFI_BAND_MODE_AUTO;
+    const esp_err_t getErr = esp_wifi_get_band_mode(&current);
+    if (getErr != ESP_OK) {
+        error = "band mode query failed: ";
+        error += esp_err_to_name(getErr);
+        return false;
+    }
+    if (current != WIFI_BAND_MODE_AUTO) {
+        const esp_err_t err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+        if (err != ESP_OK && err != ESP_ERR_WIFI_STATE) {
             error = "band mode setup failed: ";
             error += esp_err_to_name(err);
             return false;
         }
         delay(80);
     }
-#else
-    (void)applyHardwareMode;
 #endif
     return true;
 }

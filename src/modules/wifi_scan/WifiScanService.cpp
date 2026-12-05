@@ -326,6 +326,7 @@ WifiScanService::ScanOutcome WifiScanService::scan(
 }
 
 bool WifiScanService::runRemote(BridgeProtocol& proto, ScanResultStore& store,
+                                WifiBandMode bandMode,
                                 uint32_t settleMs, uint16_t dwellMs,
                                 uint32_t& scanId, size_t& resultCount,
                                 String& error) {
@@ -336,7 +337,7 @@ bool WifiScanService::runRemote(BridgeProtocol& proto, ScanResultStore& store,
 
     settleMs = constrain(settleMs, kMinSettleMs, kMaxSettleMs);
     dwellMs = constrain(dwellMs, kMinDwellMs, kMaxDwellMs);
-    const int n = idfScan(proto, WifiBandMode::BAND_2G, settleMs, dwellMs, true);
+    const int n = idfScan(proto, bandMode, settleMs, dwellMs, true);
     if (n == -2) {
         error = "scan_in_progress";
         return false;
@@ -357,7 +358,12 @@ bool WifiScanService::runRemote(BridgeProtocol& proto, ScanResultStore& store,
             const esp_err_t recordsErr = esp_wifi_scan_get_ap_records(&count, records);
             if (recordsErr == ESP_OK) {
                 for (int i = 0; i < count; ++i) {
-                    if (records[i].primary >= 36) continue;
+                    if (bandMode == WifiBandMode::BAND_2G && records[i].primary >= 36) {
+                        continue;
+                    }
+                    if (bandMode == WifiBandMode::BAND_5G && records[i].primary < 36) {
+                        continue;
+                    }
                     ScanResultStore::Record result;
                     memcpy(result.ssid, records[i].ssid, sizeof(result.ssid));
                     result.ssid[sizeof(result.ssid) - 1] = '\0';
@@ -367,7 +373,7 @@ bool WifiScanService::runRemote(BridgeProtocol& proto, ScanResultStore& store,
                     result.rssi = records[i].rssi;
                     strncpy(result.security, authModeStr(records[i].authmode),
                             sizeof(result.security) - 1);
-                    result.band = 0;
+                    result.band = records[i].primary >= 36 ? 1 : 0;
                     result.lastSeenMs = millis();
                     if (store.add(result)) ++stored;
                 }

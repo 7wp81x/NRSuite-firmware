@@ -48,6 +48,7 @@ public:
                      const ScanOptions& options);
 
     bool runRemote(BridgeProtocol& proto, ScanResultStore& store,
+                   WifiBandMode bandMode,
                    uint32_t settleMs, uint16_t dwellMs,
                    uint32_t& scanId, size_t& resultCount, String& error);
 
