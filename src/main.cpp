@@ -25,6 +25,8 @@
 #include "app/AppContext.h"
 #include "app/BleDiagnostics.h"
 #include "app/CommandRouter.h"
+#include "app/MemoryLogPolicy.h"
+#include "platform/DeviceInfo.h"
 #include "core/RadioCoordinator.h"
 #include "commands/deauth_commands.h"
 #include "commands/ld2450_commands.h"
@@ -40,8 +42,6 @@
 #include "scan_results.h"
 #include "mbedtls/base64.h"
 #include "Preferences.h"
-
-#define FW_VERSION "1.0.1"
 
 #ifndef NRSUITE_ENABLE_NRUGOCHI
 #define NRSUITE_ENABLE_NRUGOCHI 1
@@ -79,18 +79,9 @@ extern "C" uint8_t temprature_sens_read();
 #endif
 
 
-// ── Chip name ────────────────────────────────────────────────────────────────
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-    #define CHIP_NAME "ESP32-C3"
-#elif defined(CONFIG_IDF_TARGET_ESP32C5)
-    #define CHIP_NAME "ESP32-C5"
-#elif defined(CONFIG_IDF_TARGET_ESP32S3)
-    #define CHIP_NAME "ESP32-S3"
-#elif defined(CONFIG_IDF_TARGET_ESP32S2)
-    #define CHIP_NAME "ESP32-S2"
+// Board-specific LED used by the classic ESP32 runtime indicator.
+#if defined(CONFIG_IDF_TARGET_ESP32S2)
     #define LED_PIN 17
-#else
-    #define CHIP_NAME "ESP32"
 #endif
 
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || \
@@ -162,78 +153,6 @@ AppContext appContext{
 #endif
 };
 
-// ── Persistent device ID ─────────────────────────────────────────────────────
-static String getDeviceId() {
-    static String cached;
-    if (!cached.isEmpty()) return cached;
-
-    Preferences prefs;
-    if (prefs.begin("nrsuite", false)) {
-        cached = prefs.getString("device_id", "");
-        if (cached.isEmpty()) {
-            char buf[16];
-            snprintf(buf, sizeof(buf), "NR%08X", (unsigned)esp_random());
-            cached = buf;
-            prefs.putString("device_id", cached);
-        }
-        prefs.end();
-    }
-
-    if (cached.isEmpty()) cached = "NR00000000";
-    return cached;
-}
-
-// ── Internal chip temperature ────────────────────────────────────────────────
-#if defined(CONFIG_IDF_TARGET_ESP32)
-static bool readChipTemperatureC(float& outCelsius) {
-    // Classic ESP32 has an internal sensor but the current Arduino/IDF target
-    // does not link the official temperature-sensor driver. This ROM-backed
-    // value is best-effort only.
-    const float celsius = (temprature_sens_read() - 32.0f) / 1.8f;
-    if (!std::isfinite(celsius) || celsius < -40.0f || celsius > 125.0f) {
-        return false;
-    }
-    outCelsius = celsius;
-    return true;
-}
-#elif defined(SOC_TEMP_SENSOR_SUPPORTED)
-static temperature_sensor_handle_t gTempSensor = nullptr;
-static bool gTempSensorInitAttempted = false;
-
-static bool readChipTemperatureC(float& outCelsius) {
-    if (!gTempSensorInitAttempted) {
-        gTempSensorInitAttempted = true;
-        temperature_sensor_config_t config =
-            TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
-        esp_err_t err = temperature_sensor_install(&config, &gTempSensor);
-        if (err != ESP_OK) {
-            // Fall back to the range used by Arduino's temperatureRead().
-            config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(10, 50);
-            err = temperature_sensor_install(&config, &gTempSensor);
-        }
-        if (err == ESP_OK && temperature_sensor_enable(gTempSensor) != ESP_OK) {
-            temperature_sensor_uninstall(gTempSensor);
-            gTempSensor = nullptr;
-        }
-    }
-    if (gTempSensor == nullptr) return false;
-
-    float celsius = NAN;
-    if (temperature_sensor_get_celsius(gTempSensor, &celsius) != ESP_OK) {
-        return false;
-    }
-    if (!std::isfinite(celsius) || celsius < -40.0f || celsius > 125.0f) {
-        return false;
-    }
-    outCelsius = celsius;
-    return true;
-}
-#else
-static bool readChipTemperatureC(float&) {
-    return false;
-}
-#endif
-
 // ── IDF-level scan ───────────────────────────────────────────────────────────
 #if NRSUITE_ENABLE_PORTAL
 static uint16_t g_lastHtmlSeq = 0xFFFF;
@@ -265,173 +184,16 @@ void handleCmdImpl(uint8_t id, JsonDocument& doc) {
 
     CommandContext commandContext{appContext, proto, stopAllModules, radioIdle, sniffer, scanResults, wifiScanService};
     if (dispatchRoutedCommand(id, doc, commandContext)) return;
-
-    // ── STATUS ────────────────────────────────────────────────────────────
-    else if (strcmp(cmd, "STATUS") == 0 || strcmp(cmd, "HEAP") == 0) {
-        JsonDocument resp;
-        resp["ok"]       = true;
-        resp["uptime"]   = millis();
-        resp["heap"]     = ESP.getFreeHeap();
-        resp["heap_total"]     = ESP.getHeapSize();
-        resp["heap_used"]      = ESP.getHeapSize() - ESP.getFreeHeap();
-        resp["heap_min_free"]  = ESP.getMinFreeHeap();
-        resp["heap_max_alloc"] = ESP.getMaxAllocHeap();
-        resp["psram_total"]    = ESP.getPsramSize();
-        resp["psram_free"]     = ESP.getFreePsram();
-        resp["chip_cores"]     = ESP.getChipCores();
-        resp["cpu_mhz"]        = ESP.getCpuFreqMHz();
-        resp["flash_size"]     = ESP.getFlashChipSize();
-        resp["sdk"]            = ESP.getSdkVersion();
-        float chipTempC = 0.0f;
-        if (readChipTemperatureC(chipTempC)) {
-            resp["temp_c"] = roundf(chipTempC * 10.0f) / 10.0f;
-        }
-        resp["transport"] = proto.activeTransportName();
-        resp["chip"]      = CHIP_NAME;
-        resp["proto"]       = 1;
-        resp["proto_minor"] = 4;
-        resp["fw"]          = FW_VERSION;
-        resp["device_id"] = getDeviceId();
-        char countryCode[4] = {0};
-        if (esp_wifi_get_country_code(countryCode) != ESP_OK) {
-            strcpy(countryCode, "CH");
-        }
-        resp["country"] = countryCode;
-        regulatory::appendAllowedWifiChannels(resp);
-        JsonArray features = resp["features"].to<JsonArray>();
-        features.add("wifi");
-        features.add("wifi_2ghz");
-        #if defined(CONFIG_IDF_TARGET_ESP32C5)
-            features.add("wifi_5ghz");
-        #endif
-        if (ESP.getPsramSize() > 0) {
-            features.add("psram");
-        }
-        features.add("sniff");
-        #if NRSUITE_ENABLE_NRUGOCHI
-        features.add("auto_handshake");
-        features.add("nrugochi");
-        #endif
-        features.add("client_detect");
-        features.add("deauth");
-        features.add("deauth_multi");
-        features.add("deauth_detect");
-        features.add("beacon");
-        #if NRSUITE_ENABLE_PORTAL
-        features.add("portal");
-        features.add("portal_html_offset");
-        features.add("portal_html_prestart");
-        features.add("html_diag");
-        #endif
-        features.add("network_mode");
-        features.add("http_api");
-        features.add("network_mode_sta");
-        features.add("http_api_network_stop");
-        features.add("reboot");
-        features.add("stop_all");
-        features.add("wps");
-        features.add("scan_results_pull");
-        features.add("temp_sensor");
-        features.add("wps_lock_detect");
-        features.add("wps_attempt_detect");
-        #if WPS_PIXIE_SUPPORTED
-            features.add("wps_pixie");
-        #endif
-        features.add("hidden_ap");
-        features.add("storage");
-        features.add("ld2450");
-        features.add("ir_tx");
-        features.add("ir_rx");
-        features.add("nfc");
-        features.add("rfid");
-        features.add("pn532");
-        // Capability flag: mesh code is present and can be provisioned.
-        features.add("mesh_provision");
-        // Availability flag: only advertised once valid derived keys exist.
-        if (mesh.initialized()) {
-            features.add("mesh");
-        }
-            #if MSC_SUPPORTED
-            features.add("msc");
-            features.add("msc_read_chunk");
-        #endif
-        #if HID_SUPPORTED
-            features.add("badusb");
-            features.add("pin_bruteforce");
-        #endif
-        resp["sniffing"] = sniffer.active();
-        resp["client_detecting"] = sniffer.active() && sniffer.clientOnly();
-        resp["oversized_frames"] = proto.oversizedFrameCount();
-        irRemote.appendStatus(resp);
-        irRemote.appendPinOptions(resp);
-        if (sniffer.active()) {
-            resp["channel"] = sniffer.channel();
-        }
-        #if NRSUITE_ENABLE_PORTAL
-        resp["portal"]   = portal.isRunning();
-        #else
-        resp["portal"]   = false;
-        #endif
-#if NRSUITE_ENABLE_NETWORK_MODE
-        networkMode.appendStatus(resp);
-#endif
-        resp["beacon"]   = beacon.active();
-        resp["deauth_detector"] = deauthDetector.active();
-        resp["hidden_ap"] = hiddenApDetector.active();
-        #ifdef ENABLE_BLE_HID
-            resp["ble_scanning"] = bleScanner.scanning();
-            resp["ble_profiling"] = bleProfile.active();
-        #endif
-        if (deauthDetector.active()) {
-            DeauthDetectStats ds = deauthDetector.stats();
-            resp["deauth_detector_channel"] = deauthDetector.channel();
-            resp["deauth_detector_hopping"] = deauthDetector.hopping();
-            resp["deauth_detected"] = ds.detected;
-            resp["deauth_detector_sent"] = ds.sent;
-            resp["deauth_detector_dropped"] = ds.dropped;
-        }
-        if (hiddenApDetector.active()) {
-            HiddenApStats hs = hiddenApDetector.stats();
-            resp["hidden_ap_channel"] = hiddenApDetector.channel();
-            resp["hidden_ap_hopping"] = hiddenApDetector.hopping();
-            resp["hidden_ap_seen"] = hs.hiddenSeen;
-            resp["hidden_ap_candidates"] = hs.candidates;
-            resp["hidden_ap_resolved"] = hs.resolved;
-            resp["hidden_ap_sent"] = hs.sent;
-            resp["hidden_ap_dropped"] = hs.dropped;
-        }
-        if (beacon.active()) {
-            BeaconStats bs = beacon.stats();
-            resp["beacon_ssids"] = bs.ssids;
-            resp["beacon_sent"]  = bs.sent;
-            resp["beacon_channel"] = bs.channel;
-        }
-        String json; serializeJson(resp, json);
-        proto.sendRaw(TYPE_RESP, id, (const uint8_t*)json.c_str(), json.length());
-    }
-
-    else {
-        proto.sendResp(id, false, "unknown command");
-    }
+    proto.sendResp(id, false, "unknown command");
 }
 
 void handleAck(uint32_t chunk_index) {
     sniffer.onAck(chunk_index);
 }
 
-static bool shouldLogMemoryCommand(const char* cmd) {
-    if (!cmd || cmd[0] == '\0') return false;
-    return strcmp(cmd, "SCAN_WIFI") == 0 ||
-           strcmp(cmd, "DEAUTH") == 0 ||
-           strcmp(cmd, "DEAUTH_BURST") == 0 ||
-           strcmp(cmd, "WPS_PIXIE_ATTEMPT") == 0 ||
-           strstr(cmd, "START") != nullptr ||
-           strstr(cmd, "STOP") != nullptr;
-}
-
 static void handleCmdWithMemoryLog(uint8_t id, JsonDocument& doc) {
     const char* cmd = doc["cmd"] | "";
-    if (!shouldLogMemoryCommand(cmd)) {
+    if (!app_policy::shouldLogMemoryCommand(cmd)) {
         handleCmdImpl(id, doc);
         return;
     }
@@ -631,12 +393,13 @@ void setup() {
     portal.begin(proto);
     #endif
 #if NRSUITE_ENABLE_NETWORK_MODE
-    networkMode.begin(proto, getDeviceId().c_str(), FW_VERSION, CHIP_NAME);
+    networkMode.begin(proto, platform::deviceId().c_str(),
+                      platform::firmwareVersion(), platform::chipName());
 #endif
     beacon.begin(proto);
     deauthDetector.begin(proto);
     hiddenApDetector.begin(proto);
-    mesh.begin(proto, getDeviceId().c_str(), CHIP_NAME);
+    mesh.begin(proto, platform::deviceId().c_str(), platform::chipName());
     pinBruteforce.begin(proto);
     irRemote.begin(proto);
     pn532Nfc.begin(proto);

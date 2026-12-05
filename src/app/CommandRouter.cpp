@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "commands/system_commands.h"
+#include "commands/status_commands.h"
 #include "commands/wifi_commands.h"
 #include "commands/deauth_commands.h"
 #include "commands/sniff_commands.h"
@@ -27,6 +28,8 @@ constexpr CommandPrefixRoute kCommandPrefixRoutes[] = {
 };
 
 constexpr CommandRoute kCommandRoutes[] = {
+    {"STATUS", handleStatusCommand},
+    {"HEAP", handleStatusCommand},
     {"PING", handlePingCommand},
     {"REBOOT", handleRebootCommand},
     {"SET_COUNTRY", handleSetCountryCommand},
