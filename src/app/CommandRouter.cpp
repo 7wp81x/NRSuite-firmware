@@ -9,6 +9,7 @@
 #include "commands/portal_commands.h"
 #include "commands/network_commands.h"
 #include "commands/ble_commands.h"
+#include "commands/storage_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -92,6 +93,21 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"BLE_PIN_WORDLIST_RESET", handleBlePinWordlistResetCommand},
     {"BLE_PIN_WORDLIST_CHUNK", handleBlePinWordlistChunkCommand},
 #endif
+    {"START_MSC", handleStartMscCommand},
+    {"MSC_LIST", handleMscListCommand},
+    {"MSC_READ", handleMscReadCommand},
+    {"MSC_WRITE", handleMscWriteCommand},
+    {"MSC_DELETE", handleMscDeleteCommand},
+    {"MSC_SPACE", handleMscSpaceCommand},
+    {"MSC_SETUP", handleMscSetupCommand},
+    {"SET_FILE_CHUNK", handleSetFileChunkCommand},
+    {"START_BADUSB", handleStartBadusbCommand},
+    {"PIN_RANGE_START", handlePinRangeStartCommand},
+    {"PIN_RANGE_STOP", handlePinRangeStopCommand},
+    {"PIN_RANGE_CLEAR", handlePinRangeClearCommand},
+    {"PIN_RANGE_STATUS", handlePinRangeStatusCommand},
+    {"PIN_WORDLIST_RESET", handlePinWordlistResetCommand},
+    {"PIN_WORDLIST_CHUNK", handlePinWordlistChunkCommand},
 };
 }  // namespace
 
