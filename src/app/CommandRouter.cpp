@@ -6,6 +6,8 @@
 #include "commands/deauth_commands.h"
 #include "commands/sniff_commands.h"
 #include "commands/wps_commands.h"
+#include "commands/portal_commands.h"
+#include "commands/network_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -39,6 +41,22 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"WPS_ATTEMPT_DETECT_START", handleWpsAttemptDetectStartCommand},
     {"WPS_ATTEMPT_DETECT_STOP", handleWpsAttemptDetectStopCommand},
     {"WPS_ATTEMPT_DETECT_STATUS", handleWpsAttemptDetectStatusCommand},
+#if NRSUITE_ENABLE_PORTAL
+    {"START_PORTAL", handleStartPortalCommand},
+    {"STOP_PORTAL", handleStopPortalCommand},
+    {"RESET_HTML", handleResetHtmlCommand},
+    {"SET_HTML_CHUNK", handleSetHtmlChunkCommand},
+    {"PORTAL_STATUS", handlePortalStatusCommand},
+    {"PORTAL_VISITORS", handlePortalVisitorsCommand},
+    {"PORTAL_VISITOR_KICK", handlePortalVisitorKickCommand},
+#endif
+#if NRSUITE_ENABLE_NETWORK_MODE
+    {"NETWORK_MODE_STATUS", handleNetworkModeStatusCommand},
+    {"NETWORK_MODE_START", handleNetworkModeStartCommand},
+    {"NETWORK_MODE_STOP", handleNetworkModeStopCommand},
+    {"NETWORK_API_KEY_ROTATE", handleNetworkApiKeyRotateCommand},
+    {"NETWORK_API_KEY_CLEAR", handleNetworkApiKeyClearCommand},
+#endif
 };
 }  // namespace
 
