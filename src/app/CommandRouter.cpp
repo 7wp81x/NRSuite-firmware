@@ -10,8 +10,22 @@
 #include "commands/network_commands.h"
 #include "commands/ble_commands.h"
 #include "commands/storage_commands.h"
+#include "commands/ir_commands.h"
+#include "commands/rfid_commands.h"
+#include "commands/ld2450_commands.h"
+#include "commands/beacon_commands.h"
+#include "commands/mesh_commands.h"
 
 namespace {
+struct CommandPrefixRoute {
+    const char* prefix;
+    RoutedCommandHandler handler;
+};
+
+constexpr CommandPrefixRoute kCommandPrefixRoutes[] = {
+    {"MESH_", handleMeshCommand},
+};
+
 constexpr CommandRoute kCommandRoutes[] = {
     {"PING", handlePingCommand},
     {"REBOOT", handleRebootCommand},
@@ -108,6 +122,23 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"PIN_RANGE_STATUS", handlePinRangeStatusCommand},
     {"PIN_WORDLIST_RESET", handlePinWordlistResetCommand},
     {"PIN_WORDLIST_CHUNK", handlePinWordlistChunkCommand},
+    {"IR_STATUS", handleIrStatusCommand},
+    {"IR_SET_PINS", handleIrSetPinsCommand},
+    {"IR_RX_START", handleIrRxStartCommand},
+    {"IR_RX_STOP", handleIrRxStopCommand},
+    {"IR_TX_STOP", handleIrTxStopCommand},
+    {"IR_TX_RAW", handleIrTxRawCommand},
+    {"RFID_STATUS", handleRfidStatusCommand},
+    {"RFID_SET_CONFIG", handleRfidSetConfigCommand},
+    {"RFID_SCAN_START", handleRfidScanStartCommand},
+    {"RFID_SCAN_STOP", handleRfidScanStopCommand},
+    {"LD2450_SET_CONFIG", handleLd2450SetConfigCommand},
+    {"LD2450_START", handleLd2450StartCommand},
+    {"LD2450_STOP", handleLd2450StopCommand},
+    {"LD2450_STATUS", handleLd2450StatusCommand},
+    {"START_BEACON", handleStartBeaconCommand},
+    {"STOP_BEACON", handleStopBeaconCommand},
+    {"BEACON_STATUS", handleBeaconStatusCommand},
 };
 }  // namespace
 
@@ -117,6 +148,12 @@ bool dispatchRoutedCommand(uint8_t id, JsonDocument& doc,
     if (command[0] == '\0') return false;
     for (const CommandRoute& route : kCommandRoutes) {
         if (std::strcmp(command, route.name) == 0) {
+            return route.handler(id, doc, context);
+        }
+    }
+    for (const CommandPrefixRoute& route : kCommandPrefixRoutes) {
+        if (std::strncmp(command, route.prefix,
+                         std::strlen(route.prefix)) == 0) {
             return route.handler(id, doc, context);
         }
     }
