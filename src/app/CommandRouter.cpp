@@ -8,6 +8,7 @@
 #include "commands/wps_commands.h"
 #include "commands/portal_commands.h"
 #include "commands/network_commands.h"
+#include "commands/ble_commands.h"
 
 namespace {
 constexpr CommandRoute kCommandRoutes[] = {
@@ -56,6 +57,40 @@ constexpr CommandRoute kCommandRoutes[] = {
     {"NETWORK_MODE_STOP", handleNetworkModeStopCommand},
     {"NETWORK_API_KEY_ROTATE", handleNetworkApiKeyRotateCommand},
     {"NETWORK_API_KEY_CLEAR", handleNetworkApiKeyClearCommand},
+#endif
+#ifdef ENABLE_BLE_HID
+    {"BLE_SCAN_START", handleBleScanStartCommand},
+    {"BLE_SCAN_STOP", handleBleScanStopCommand},
+    {"BLE_PROFILE_START", handleBleProfileStartCommand},
+    {"BLE_PROFILE_STOP", handleBleProfileStopCommand},
+    {"BLE_START", handleBleStartCommand},
+    {"BLE_STATUS", handleBleStatusCommand},
+    {"BLE_STOP", handleBleStopCommand},
+    {"BLE_RUN_SCRIPT", handleBleRunScriptCommand},
+    {"BLE_STOP_SCRIPT", handleBleStopScriptCommand},
+    {"BLE_KEY_DOWN", handleBleKeyDownCommand},
+    {"BLE_KEY_UP", handleBleKeyUpCommand},
+    {"BLE_KEY_TAP", handleBleKeyTapCommand},
+    {"BLE_TYPE_TEXT", handleBleTypeTextCommand},
+    {"BLE_MOUSE_MOVE", handleBleMouseMoveCommand},
+    {"BLE_MOUSE_SCROLL", handleBleMouseScrollCommand},
+    {"BLE_MOUSE_BUTTON", handleBleMouseButtonCommand},
+    {"BLE_MOUSE_RELEASE", handleBleMouseReleaseCommand},
+    {"BLE_RELEASE_ALL", handleBleReleaseAllCommand},
+    {"BLE_PIN_ADVERTISE_START", handleBlePinAdvertiseStartCommand},
+    {"BLE_PIN_ADVERTISE_STOP", handleBlePinAdvertiseStopCommand},
+    {"BLE_PIN_START", handleBlePinStartCommand},
+    {"BLE_PIN_PAUSE", handleBlePinPauseCommand},
+    {"BLE_PIN_RESUME", handleBlePinResumeCommand},
+    {"BLE_PIN_STOP", handleBlePinStopCommand},
+    {"BLE_PIN_NEXT", handleBlePinNextCommand},
+    {"BLE_PIN_PREV", handleBlePinPrevCommand},
+    {"BLE_PIN_CLEAR", handleBlePinClearCommand},
+    {"BLE_PIN_STATUS", handleBlePinStatusCommand},
+    {"BLE_PIN_FORGET_BOND", handleBlePinForgetBondCommand},
+    {"BLE_PIN_DISCONNECT", handleBlePinDisconnectCommand},
+    {"BLE_PIN_WORDLIST_RESET", handleBlePinWordlistResetCommand},
+    {"BLE_PIN_WORDLIST_CHUNK", handleBlePinWordlistChunkCommand},
 #endif
 };
 }  // namespace
