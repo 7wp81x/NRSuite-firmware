@@ -1,3 +1,5 @@
+#include "network_mode.h"
+
 #if NRSUITE_ENABLE_NETWORK_MODE
 
 #include "commands/network_commands.h"

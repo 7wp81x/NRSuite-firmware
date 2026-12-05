@@ -1,3 +1,5 @@
+#include "portal.h"
+
 #if NRSUITE_ENABLE_PORTAL
 
 #include "commands/portal_commands.h"
@@ -14,6 +16,7 @@
 #include "core/mac_utils.h"
 #include "core/regulatory.h"
 #include "core/wifi_channels.h"
+#include "core/wifi_band.h"
 #include "portal.h"
 #include "portal_visitor_rules.h"
 #include "protocol/Response.h"

@@ -17,6 +17,11 @@
 #include "commands/beacon_commands.h"
 #include "commands/mesh_commands.h"
 
+// These headers define the target capability defaults used by the route guards.
+#include "ble_hid.h"
+#include "network_mode.h"
+#include "portal.h"
+
 namespace {
 struct CommandPrefixRoute {
     const char* prefix;

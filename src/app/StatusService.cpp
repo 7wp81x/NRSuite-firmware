@@ -118,6 +118,12 @@ void sendStatusResponse(AppContext& app, BridgeProtocol& proto, uint8_t id) {
     if (app.mesh.initialized()) {
         features.add("mesh");
     }
+#ifdef ENABLE_BLE_HID
+    features.add("ble_hid");
+    features.add("ble_scan");
+    features.add("ble_profile");
+    features.add("ble_pin_bruteforce");
+#endif
 #if STATUS_MSC_SUPPORTED
     features.add("msc");
     features.add("msc_read_chunk");

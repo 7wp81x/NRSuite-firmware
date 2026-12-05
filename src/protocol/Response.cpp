@@ -11,17 +11,11 @@ void sendJson(BridgeProtocol& proto, uint8_t id, JsonDocument& doc) {
 }
 
 void sendOk(BridgeProtocol& proto, uint8_t id, const char* msg) {
-    JsonDocument doc;
-    doc["ok"] = true;
-    if (msg != nullptr) doc["msg"] = msg;
-    sendJson(proto, id, doc);
+    proto.sendResp(id, true, msg);
 }
 
 void sendError(BridgeProtocol& proto, uint8_t id, const char* msg) {
-    JsonDocument doc;
-    doc["ok"] = false;
-    if (msg != nullptr) doc["msg"] = msg;
-    sendJson(proto, id, doc);
+    proto.sendResp(id, false, msg);
 }
 
 void sendEvent(BridgeProtocol& proto, const char* type, JsonDocument& doc) {
