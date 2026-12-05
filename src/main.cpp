@@ -47,6 +47,10 @@
 #define NRSUITE_ENABLE_NRUGOCHI 1
 #endif
 
+#ifndef NRSUITE_ENABLE_CLASSIC_STATUS_LED
+#define NRSUITE_ENABLE_CLASSIC_STATUS_LED 0
+#endif
+
 #ifndef LD2450_BOOT_START
 #define LD2450_BOOT_START 0
 #endif
@@ -249,7 +253,7 @@ void sendHeartbeat() {
 }
 
 // ── Setup ──────────────────────────────────────────────────────────────────
-#if defined(CONFIG_IDF_TARGET_ESP32)
+#if defined(CONFIG_IDF_TARGET_ESP32) && NRSUITE_ENABLE_CLASSIC_STATUS_LED
 // ESP32 DevKit V1 clone boards commonly expose the onboard LED on GPIO2.
 // LED_BUILTIN is not defined by the generic esp32 PlatformIO variant.
 constexpr uint8_t NRSUITE_CLASSIC_STATUS_LED = 2;
@@ -274,7 +278,7 @@ static void classicLoopLedTick() {
 #endif
 
 void setup() {
-    #if defined(CONFIG_IDF_TARGET_ESP32)
+    #if defined(CONFIG_IDF_TARGET_ESP32) && NRSUITE_ENABLE_CLASSIC_STATUS_LED
         // Diagnostic only: 3 quick flashes = CPU entered setup. A repeating
         // 3-flash pattern means the board is resetting before setup completes.
         classicBootLedPattern();
@@ -419,7 +423,7 @@ void setup() {
         #endif
     #endif
 
-    #if defined(CONFIG_IDF_TARGET_ESP32)
+    #if defined(CONFIG_IDF_TARGET_ESP32) && NRSUITE_ENABLE_CLASSIC_STATUS_LED
         // Single long flash = full setup reached the main loop.
         digitalWrite(NRSUITE_CLASSIC_STATUS_LED, HIGH);
         delay(400);
@@ -429,7 +433,7 @@ void setup() {
 
 // ── Loop ───────────────────────────────────────────────────────────────────
 void loop() {
-    #if defined(CONFIG_IDF_TARGET_ESP32)
+    #if defined(CONFIG_IDF_TARGET_ESP32) && NRSUITE_ENABLE_CLASSIC_STATUS_LED
         classicLoopLedTick();
     #endif
     proto.update();
