@@ -29,7 +29,7 @@ constexpr const char* kChipName = "ESP32";
 }  // namespace
 
 const char* firmwareVersion() {
-    return "1.0.1";
+    return "1.1.0-beta.1";
 }
 
 const char* chipName() {
