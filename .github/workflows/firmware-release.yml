@@ -79,8 +79,18 @@ jobs:
 
           main_cpp = Path("src/main.cpp")
           text = main_cpp.read_text()
-          text = re.sub(r'#define FW_VERSION .*', f'#define FW_VERSION "{version}"', text, count=1)
-          main_cpp.write_text(text)
+          if "#define FW_VERSION" in text:
+              text = re.sub(r'#define FW_VERSION .*', f'#define FW_VERSION "{version}"', text, count=1)
+              main_cpp.write_text(text)
+
+          device_info = Path("src/platform/DeviceInfo.cpp")
+          if device_info.exists():
+              text = device_info.read_text()
+              pattern = r'(const char\* firmwareVersion\(\) \{\s*return ")[^"]+(";)'
+              text, count = re.subn(pattern, lambda match: match.group(1) + version + match.group(2), text, count=1)
+              if count != 1:
+                  raise SystemExit("Could not locate firmwareVersion() in src/platform/DeviceInfo.cpp")
+              device_info.write_text(text)
 
           platformio = Path("platformio.ini")
           text = platformio.read_text()
@@ -90,7 +100,7 @@ jobs:
           )
           platformio.write_text(text)
           PY
-          grep -nE 'FW_VERSION|GIT_COMMIT_HASH' src/main.cpp platformio.ini
+          grep -nE 'FW_VERSION|firmwareVersion|GIT_COMMIT_HASH' src/main.cpp src/platform/DeviceInfo.cpp platformio.ini
 
       - name: Build ${{ matrix.environment }}
         run: pio run -e ${{ matrix.environment }}

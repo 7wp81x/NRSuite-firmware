@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "BridgeProtocol.h"
+#include "core/wifi_channels.h"
 
 /**
  * Persisted management AP / STA mode and the small authenticated HTTP API.
@@ -123,6 +124,7 @@ private:
     uint32_t _remoteScanRequestedAtMs = 0;
     uint32_t _remoteScanSettleMs = 900;
     uint16_t _remoteScanDwellMs = 300;
+    WifiBandMode _remoteScanBandMode = WifiBandMode::BAND_2G;
     uint32_t _remoteScanId = 0;
     size_t _remoteScanCount = 0;
     char _remoteScanError[64] = {};

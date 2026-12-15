@@ -333,6 +333,7 @@ void PortalManager::cleanupFailedStart() {
         Sniffer::instance()->stop();
         _snifferStarted = false;
     }
+    Sniffer::instance()->releaseCaptureQueues();
     teardownServerAndDns();
     stopDeauthTask();
     if (_apStarted) {
@@ -1256,13 +1257,28 @@ bool PortalManager::start(const char* ssid, uint8_t channel, const uint8_t* targ
     if (targetBssid) {
         memcpy(_targetBssid, targetBssid, 6);
         _hasTarget = true;
-        // Remote Evil Twin is attach-only for handshakes. Keep the sniffer off
-        // during the portal session so the SoftAP, HTTP/DNS, and deauth task do
-        // not compete with the capture worker or its frame queues. Custom DNS
-        // interception is also skipped here; lwIP wildcard DNS still answers
-        // DHCP-configured clients.
-        Sniffer::instance()->setEapolFilter(false);
-        Sniffer::instance()->setDnsHijack(false);
+        if (_apiCapture) {
+            // Remote Evil Twin is attach-only for handshakes. The remote API
+            // supplies a previously downloaded handshake_id and must not
+            // allocate the capture queue/worker while the portal is running.
+            Sniffer::instance()->setEapolFilter(false);
+            Sniffer::instance()->setDnsHijack(false);
+        } else {
+            // USB Evil Twin restores the v1 behavior: capture EAPOL frames
+            // from the target BSSID while the portal/deauth task operates.
+            // Android consumes the PCAP stream, verifies the submitted
+            // password, and then sends STOP_PORTAL; stopInternal() releases
+            // the sniffer queues and storage lease.
+            Sniffer::instance()->setDnsHijack(false);
+            Sniffer::instance()->setEapolFilter(true, targetBssid);
+            _snifferStarted = Sniffer::instance()->startFixed(channel, include5ghz);
+            if (!_snifferStarted) {
+                if (error) *error = "capture start failed";
+                NRSUITE_DEBUG_PRINTLN("PORTAL: EAPOL capture start failed");
+                cleanupFailedStart();
+                return false;
+            }
+        }
         if (!_deauthTaskExit) {
             _deauthTaskExit = xSemaphoreCreateBinary();
         }
@@ -1481,6 +1497,7 @@ void PortalManager::stopInternal(bool releaseStorage) {
         Sniffer::instance()->stop();
         _snifferStarted = false;
     }
+    Sniffer::instance()->releaseCaptureQueues();
     teardownServerAndDns();
 
     // Only tear down the AP if this portal owned it. stopAllModules() calls

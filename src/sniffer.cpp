@@ -289,6 +289,27 @@ void Sniffer::stop() {
     _dnsHijackEnabled = false;
 }
 
+void Sniffer::releaseCaptureQueues() {
+    if (_queue) {
+        vQueueDelete(_queue);
+        _queue = nullptr;
+    }
+    if (_clientQueue) {
+        vQueueDelete(_clientQueue);
+        _clientQueue = nullptr;
+    }
+    if (_queueStorage) {
+        heap_caps_free(_queueStorage);
+        _queueStorage = nullptr;
+    }
+    if (_clientQueueStorage) {
+        heap_caps_free(_clientQueueStorage);
+        _clientQueueStorage = nullptr;
+    }
+    _inFlight = 0;
+    _chunkCtr = 0;
+}
+
 bool Sniffer::setChannel(uint8_t channel) {
     if (!isValidChannel(channel, _include5ghz)) return false;
     esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);

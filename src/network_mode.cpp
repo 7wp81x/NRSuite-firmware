@@ -1,6 +1,9 @@
 #include "network_mode.h"
 #if NRSUITE_ENABLE_NETWORK_MODE
 #include "NrDebugLog.h"
+#include "core/regulatory.h"
+#include "core/wifi_band.h"
+#include "core/wifi_channels.h"
 #include "portal.h"
 #include "remote_scan.h"
 #include "remote_handshake_capture.h"
@@ -73,6 +76,12 @@ bool isAllowed2gChannel(uint8_t channel) {
     if (country.nchan == 0) return true;
     return channel >= country.schan &&
            channel < static_cast<uint16_t>(country.schan) + country.nchan;
+}
+
+bool isAllowedWifiChannel(uint8_t channel) {
+    if (!wifi_channels::isValidChannel(channel)) return false;
+    String error;
+    return regulatory::validateChannel(channel, error);
 }
 
 void bytesToHex(const uint8_t* data, size_t len, char* out, size_t outSize) {
@@ -545,6 +554,8 @@ bool NetworkModeManager::restoreManagementAp() {
         WiFi.mode(WIFI_MODE_APSTA);
         delay(150);
     }
+    String bandError;
+    wifi_band::prepareForChannel(_channel, bandError);
     const bool ok = WiFi.softAP(
         _ssid,
         _password[0] == '\0' ? nullptr : _password,
@@ -704,6 +715,11 @@ void NetworkModeManager::processPendingRemoteCapture() {
         WiFi.mode(WIFI_MODE_APSTA);
         delay(100);
     }
+    String bandError;
+    if (!wifi_band::prepareForChannel(_captureChannel, bandError)) {
+        finishRemoteCapture(bandError.c_str());
+        return;
+    }
     char hiddenSsid[28] = {};
     snprintf(hiddenSsid, sizeof(hiddenSsid), "NRSuite-Capture-%06lx",
              static_cast<unsigned long>(esp_random() & 0xFFFFFF));
@@ -721,7 +737,8 @@ void NetworkModeManager::processPendingRemoteCapture() {
         return;
     }
     Sniffer::instance()->setEapolFilter(true, _captureBssid);
-    if (!Sniffer::instance()->startRemoteCaptureFixed(_captureChannel, false)) {
+    if (!Sniffer::instance()->startRemoteCaptureFixed(
+            _captureChannel, _captureChannel > 14)) {
         finishRemoteCapture("capture_sniffer_start_failed");
         return;
     }
@@ -749,6 +766,14 @@ void NetworkModeManager::processPendingPortalAction() {
         // ahead of time and passed to the portal as read-only handshake_id
         // context. Stop any stale worker from the standalone capture module.
         remoteHandshakeCapture.stop();
+        if (!wifi_band::prepareForChannel(_pendingPortalChannel, error)) {
+            snprintf(_remotePortalLastError, sizeof(_remotePortalLastError),
+                     "%s", error.isEmpty() ? "band_mode_setup_failed" : error.c_str());
+            restoreManagementAp();
+            emitNetworkDiag(_proto, "remote_portal_start", "failed",
+                            _remotePortalLastError, _pendingPortalChannel);
+            return;
+        }
         if (_pendingPortalHasTarget) {
             emitNetworkDiag(_proto, "remote_portal_attach_only", "ready",
                             nullptr, _pendingPortalChannel);
@@ -813,6 +838,7 @@ void NetworkModeManager::processPendingRemoteScan() {
     size_t count = 0;
     String error;
     const bool ok = runRemoteWifiScan(
+        _remoteScanBandMode,
         _remoteScanSettleMs,
         _remoteScanDwellMs,
         scanId,
@@ -1077,8 +1103,8 @@ void NetworkModeManager::setupApiRoutes() {
             return;
         }
         const int channelValue = queryValue(request, "channel", "6").toInt();
-        if (channelValue < 1 || channelValue > 14 ||
-            !isAllowed2gChannel(static_cast<uint8_t>(channelValue))) {
+        if (channelValue < 1 || channelValue > 177 ||
+            !isAllowedWifiChannel(static_cast<uint8_t>(channelValue))) {
             sendApiError(request, 400, "invalid_channel");
             return;
         }
@@ -1530,11 +1556,18 @@ void NetworkModeManager::setupApiRoutes() {
             sendApiError(request, 500, "storage_mount_failed");
             return;
         }
-        const String band = queryValue(request, "band", "2g");
-        if (!band.equalsIgnoreCase("2g") && !band.equalsIgnoreCase("2.4g")) {
-            sendApiError(request, 400, "unsupported_remote_band");
+        const String band = queryValue(request, "band", "auto");
+        WifiBandMode requestedBand = WifiBandMode::BAND_2G;
+        String bandError;
+        const char* bandName = band.equalsIgnoreCase("5g")
+            ? "5g"
+            : (band.equalsIgnoreCase("auto") ? "auto" : "2g");
+        if (!wifi_band::configure(bandName, requestedBand, bandError, false)) {
+            sendApiError(request, 400,
+                         bandError.isEmpty() ? "unsupported_remote_band" : bandError.c_str());
             return;
         }
+        _remoteScanBandMode = requestedBand;
         _remoteScanSettleMs = constrain(
             queryValue(request, "settle_ms", "900").toInt(), 250, 5000);
         _remoteScanDwellMs = static_cast<uint16_t>(constrain(
@@ -1545,7 +1578,7 @@ void NetworkModeManager::setupApiRoutes() {
         JsonDocument doc;
         doc["ok"] = true;
         doc["scanning"] = true;
-        doc["band"] = "2g";
+        doc["band"] = wifi_channels::bandModeName(_remoteScanBandMode);
         doc["settle_ms"] = _remoteScanSettleMs;
         doc["dwell_ms"] = _remoteScanDwellMs;
         String json;
@@ -1662,8 +1695,8 @@ void NetworkModeManager::setupApiRoutes() {
             return;
         }
         const int channelValue = queryValue(request, "channel", "6").toInt();
-        if (channelValue < 1 || channelValue > 14 ||
-            !isAllowed2gChannel(static_cast<uint8_t>(channelValue))) {
+        if (channelValue < 1 || channelValue > 177 ||
+            !isAllowedWifiChannel(static_cast<uint8_t>(channelValue))) {
             sendApiError(request, 400, "invalid_channel");
             return;
         }
