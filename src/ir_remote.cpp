@@ -364,15 +364,22 @@ bool IrRemote::transmitRaw(
             err = rmt_tx_wait_all_done(_txChannel, 5000);
         }
     }
+    // Keep the RMT GPIO routing intact, but disable carrier modulation after
+    // the transaction. Do this while holding the TX mutex so a rapid follow-up
+    // command cannot re-enable the carrier only for this call to clear it.
+    if (_txChannel != nullptr) {
+        const esp_err_t clearErr = rmt_apply_carrier(_txChannel, nullptr);
+        if (err == ESP_OK && clearErr != ESP_OK) err = clearErr;
+        if (err != ESP_OK) {
+            // A timed-out or failed RMT transaction can leave the channel
+            // unable to accept the next transmit. Re-arm it before returning
+            // so rapid retries/back-to-back buttons recover instead of wedging.
+            rmt_disable(_txChannel);
+            rmt_enable(_txChannel);
+        }
+    }
     if (_txMutex != nullptr) xSemaphoreGive(_txMutex);
     delete[] symbols;
-
-    // Keep the RMT GPIO routing intact, but disable carrier modulation after
-    // the transaction. The transaction's eot_level is already low, so the
-    // external transistor/LED driver is returned to its idle-off state.
-    if (_txChannel != nullptr) {
-        rmt_apply_carrier(_txChannel, nullptr);
-    }
 
     if (err != ESP_OK) {
         error = String("IR transmit failed: ") + esp_err_to_name(err);
