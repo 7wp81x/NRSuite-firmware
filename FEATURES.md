@@ -1,5 +1,7 @@
 # NRSuite — Features & Roadmap
 
+> **1.1.0-beta.1 feature snapshot (pre-release):** Protocol `1.0 / proto_minor 4`. Remote Mode and Remote Capture are disabled on ESP32-S2. Beta behavior and capabilities remain subject to change before the 1.1.0 stable release.
+
 This document lists all current and planned features across the NRSuite ecosystem (Android app + ESP32 firmware + mesh network). Status legend:
 
 - ✅ Implemented
@@ -15,12 +17,12 @@ This document lists all current and planned features across the NRSuite ecosyste
 
 | Feature | Status | Notes |
 |---|---|---|
-| Firmware Release Assets | ✅ | Release CI builds merged images for ESP32-C5, C3, S3, S3 PSRAM, S2, and classic ESP32; C5 merged image uses the correct `0x2000` bootloader layout |
+| Firmware Release Assets | ✅ | Release CI builds merged images for the 12 workflow environments across ESP32-C5, C3, S3, S3 PSRAM, S2, and classic ESP32; C5 merged image uses the correct `0x2000` bootloader layout. The `esp32-s3-debug` diagnostic environment is test-only and not published. S3 releases include the guarded XMC 20:7018 workaround. |
 | Wi-Fi Scan | ✅ | Active AP/channel discovery; band-aware `SCAN_WIFI`/`scan_ap`, AUTO 2.4+5 GHz on C5, 2.4 GHz fallback elsewhere; serialized scans with configurable settle/dwell, classic-ESP32 500 ms default dwell, low-result retry, and serial diagnostics; regulatory country/channel mask exposed via `STATUS` |
 | Beacon Injection | ✅ | Beacon frame injection/spoofing |
 | Deauthentication | ✅ | Deauth frame injection; finite burst or stoppable duration-based loop mode using `DEAUTH_STOP`; firmware-native up-to-32-target `DEAUTH_MULTI` with per-target channel schedules and counters |
-| Evil Twin | ✅ | Rogue AP with file-backed captive portal; `show_notice` firmware notice toggle; `#SSID#` pre-rendered by Android; visitor MAC/IP/User-Agent events with best-effort station lookup |
-| Captive Portal | ✅ | File-backed HTML on FAT for S3 or LittleFS `portal` partition for C3/C5/classic; chunked upload and streamed serving; POST and GET captive-data capture; persistent HTTP/DNS listeners to avoid lwIP rebind races, start-failure cleanup, AP/DNS reset startup, and hidden protected helper-AP restoration between restarts. Disabled on ESP32-S2 until the FFat/portal-storage path is validated. |
+| Evil Twin | ✅ | Rogue AP with file-backed captive portal; `show_notice` firmware notice toggle; `#SSID#` pre-rendered by Android; visitor MAC/IP/User-Agent events with best-effort station lookup, active/idle/kicked visitor state, and idle auto-kick |
+| Captive Portal | ✅ | File-backed HTML on FAT for S3 or LittleFS `portal` partition for C3/C5/classic; chunked upload and streamed serving; POST and GET captive-data capture; persistent HTTP/DNS listeners to avoid lwIP rebind races, start-failure cleanup, AP/DNS reset startup, and hidden protected helper-AP restoration between restarts. Tracks bounded visitor records with active/idle/submitted/kicked state, manual `PORTAL_VISITOR_KICK`, and configurable 30–600s idle auto-kick. Disabled on ESP32-S2 until the FFat/portal-storage path is validated. |
 | Packet Sniffer | ✅ | Monitor-mode capture, pcap export; AUTO/2.4/5 GHz hop selection on C5, target-channel-aware fixed capture, and capture-preserving deauth retries |
 | WPA Handshake Capture/Crack | ✅ | Offline WPA2 M1/M2 dictionary cracking support and capture-assist flows; app-side PCAP → `.22000` conversion and WPA*02 import are implemented |
 | Nrugochi channel capture support | ✅ | Advertises `nrugochi` on C3/C5/S3/classic ESP32; `DEAUTH_CHANNEL_CAPTURE` supports multi-AP deauth plus all-EAPOL/all-beacon capture and reports requested/sent/failed frame counts. Disabled on ESP32-S2. |
@@ -38,6 +40,18 @@ This document lists all current and planned features across the NRSuite ecosyste
 | Credential Manager | ✅ | Local storage of harvested creds |
 | Default sensor pins | ✅ | IR, LD2450, and PN532 use target-safe default GPIOs on a blank/legacy NVS configuration; user-selected pins still override and persist |
 | Regulatory default | ✅ | New/blank NVS configurations default to Switzerland (`CH`); `SET_COUNTRY` persists an explicit user selection |
+
+## 1.1 Remote Mode and HTTP API (1.1.0-beta.1)
+
+| Feature | Status | Notes |
+|---|---|---|
+| Remote Mode / Network Mode | ✅ | Access Point or Station mode with persistent NVS management-AP settings, hidden SSID/channel support, API-key hash storage/rotate/clear, and management-AP restore. Advertises `network_mode` and `network_mode_sta`. Disabled on ESP32-S2. |
+| Authenticated HTTP API v1 | ✅ | `/api/v1/identity`, `/status`, `/remote/capture/{start,status,file,delete}`, `/portal/template/{status,reset,chunk}`, `/portal/capture/{status,file}`, `/portal/events`, `/portal/submissions`, `/wifi/scan{,/status,/results}`, `/portal/{status,start,stop,operator/register,visitors,visitors/kick}`, `/network/stop`, and `/device/reboot`. Advertises `http_api` and `http_api_network_stop`. |
+| Remote Handshake Capture | ✅ | Target-BSSID filtering, PCAP writing, M1–M4 detection, timeout/deauth assist, and chunked capture-file reads. |
+| Remote Wi-Fi Scan | ✅ | Firmware-side scan orchestration and results for remote portal/capture workflows. |
+| Remote Portal and Evil Twin | ✅ | Remote template upload/status/reset, portal start/stop, event and submission polling, visitor listing/kick, and remote capture file retrieval. |
+| Portal Visitor Controls | ✅ | Bounded records (24) with active/idle/submitted/kicked state, manual `PORTAL_VISITOR_KICK`, and configurable 30–600 second idle auto-kick (default 120). |
+| ESP32-S2 Remote Gating | ⏸️ | `NRSUITE_ENABLE_NETWORK_MODE=0` and `NRSUITE_ENABLE_REMOTE_CAPTURE=0` keep S2 builds free of Remote Mode/Remote Capture. |
 
 ## 2. Defense Modules
 

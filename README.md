@@ -4,7 +4,7 @@
 [![Platform: ESP32](https://img.shields.io/badge/platform-ESP32%20%7C%20C3%20%7C%20C5%20%7C%20S2%20%7C%20S3-E7352C?logo=espressif&logoColor=white)](#supported-boards)
 [![Build: PlatformIO](https://img.shields.io/badge/build-PlatformIO-FF7F00?logo=platformio&logoColor=white)](https://platformio.org/)
 [![Documentation](https://img.shields.io/badge/docs-NRSuite--Docs-3DDC84?logo=readthedocs&logoColor=white)](https://7wp81x.github.io/NRSuite-Docs/)
-[![Status: Stable](https://img.shields.io/badge/status-1.0.1-brightgreen.svg)](../../releases)
+[![Status: Beta](https://img.shields.io/badge/status-beta-yellow.svg)](../../releases)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/nyUSyqkeZ)
 
 **ESP32 firmware for the NRSuite security research toolkit.**
@@ -13,7 +13,7 @@ This firmware runs on the ESP32 and communicates with the [NRSuite Android app](
 
 > **Authorized use only.** This firmware is for security research and testing on networks and devices you own or are explicitly authorized to test. See [LEGAL.md](./LEGAL.md).
 
-**Current stable release line:** `1.0.1`. Mesh support remains experimental and is outside the v1 non-mesh release scope.
+**Current beta candidate:** `1.1.0-beta.1` (protocol `1.0 / proto_minor 4`). The `1.0.1` line remains the current stable baseline. Mesh support remains experimental and is outside the v1 non-mesh release scope.
 
 Full user documentation, supported-board details, and flashing instructions:
 [NRSuite Documentation](https://7wp81x.github.io/NRSuite-Docs/)
@@ -216,7 +216,12 @@ distributed.
 | Wi-Fi Scan | All (C5: 2.4/5 GHz) | AP scan with SSID, BSSID, channel, RSSI, and security type; C5 scans use dual-band AUTO mode plus explicit 2.4/5 GHz channel bitmaps, with passive timing for 5 GHz scans. |
 | Packet Sniffer | All | Monitor-mode pcap capture, fixed channel or AUTO 2.4/5 GHz channel hopping, optional EAPOL-only filter |
 | Nrugochi capture support | C3, C5, S3, classic ESP32 | Advertises `nrugochi`; `DEAUTH_CHANNEL_CAPTURE` deauths multiple APs on a channel then captures all EAPOL + beacons for Android per-BSSID splitting, with requested/sent/failed TX telemetry. Disabled on ESP32-S2 for release memory/profile reasons. |
-| Firmware Release Assets | All | Merged release images for ESP32 classic, C3, C5 universal/experimental N8R4/N16R4, S2, and S3 universal/N4R2/N4R8/N8R8/N16/N16R8; asset names come from `boards/targets.json`; C5 includes its `0x2000` bootloader in the normal `0x0` merged image |
+| Firmware Release Assets | All | Merged release images for the 12 workflow environments across ESP32 classic, C3, C5 universal/N8R4/N16R4, S2, and S3 universal/N4R2/N4R8/N8R8/N16/N16R8; asset names come from `boards/targets.json`; C5 includes its `0x2000` bootloader in the normal `0x0` merged image. The `esp32-s3-debug` environment is test-only and not published. |
+| Remote Mode / Network Mode | All except ESP32-S2 | Access Point or Station mode, persistent NVS management-AP settings, hidden SSID/channel support, API-key hash storage/rotation/clear, and management-AP restore. Advertises `network_mode` and `network_mode_sta`. |
+| Remote HTTP API v1 | All except ESP32-S2 | Authenticated endpoints for identity/status, remote handshake capture, portal template/capture/events/submissions/visitors, remote Wi-Fi scan, network stop, and device reboot. Advertises `http_api` and `http_api_network_stop`. |
+| Remote Handshake Capture | All except ESP32-S2 | Target-BSSID filtering, PCAP writing, M1–M4 detection, timeout/deauth assist, and chunked capture-file reads over the Remote API. |
+| Remote Wi-Fi Scan | All except ESP32-S2 | Firmware-side scan orchestration and result retrieval over the authenticated Remote API. |
+| Portal Visitor Controls | Portal-capable targets | Bounded visitor records (24) with active/idle/submitted/kicked state, manual `PORTAL_VISITOR_KICK`, and configurable 30–600 second idle auto-kick (default 120 seconds). |
 | Deauthentication | All | Raw 802.11 deauth frame injection; finite burst or unlimited duration-0 loop, elapsed/frames-per-second telemetry, capture-preserving `DEAUTH_BURST` retries, and firmware-native `DEAUTH_MULTI` with per-target channel scheduling and aggregate/per-target counters. Advertises `deauth_multi`. |
 | Deauth + Capture | All | Deauth followed by immediate EAPOL capture for WPA handshake collection |
 | WPS Pixie Dust | All | Raw WPS registrar M1-M8 flow, AP-lock preflight, hidden randomized WPA2 helper SoftAP, M3-only Pixie capture, same-session recovered-PIN continuation, and WSC completion. Advertises `wps_pixie` on all ESP32 targets. |
@@ -226,7 +231,7 @@ distributed.
 | Client Detector | All | Passive probe/assoc/reassoc/auth client detection with async events; active mode reuses deauth |
 | Hidden AP Revealer | All | Hidden AP detection, probe-request candidates, association-based SSID resolution, and optional deauth reconnect trigger |
 | Beacon Spam | All | Inject fake beacon frames, random BSSID, hidden SSID support |
-| Captive Portal | C3, C5, S3, classic ESP32 | SoftAP evil twin with async HTTP server and custom HTML upload. HTML is limited to 24 KiB and must fit within the firmware heap safety margin; Android performs a start-time heap preflight. The AP advertises itself as the DHCP DNS/CP-URI target, answers wildcard DNS, force-serves the landing page for unmatched HTTP routes, and best-effort intercepts plaintext custom-resolver DNS queries. Disabled on ESP32-S2 until the FAT/portal storage path is validated. |
+| Captive Portal | C3, C5, S3, classic ESP32 | SoftAP evil twin with async HTTP server and custom HTML upload. HTML is limited to 24 KiB and must fit within the firmware heap safety margin; Android performs a start-time heap preflight. The AP advertises itself as the DHCP DNS/CP-URI target, answers wildcard DNS, force-serves the landing page for unmatched HTTP routes, and best-effort intercepts plaintext custom-resolver DNS queries. Tracks bounded visitors with active/idle/submitted/kicked state, manual kick, and 30–600 second idle auto-kick. Disabled on ESP32-S2 until the FAT/portal storage path is validated. |
 | BLE HID | C3, C5, S3, DevKit | Bluetooth keyboard and mouse emulation, Ducky Script execution |
 | BLE Scanner | C3, C5, S3, DevKit | BLE advertisement scan with name, RSSI, manufacturer data, service UUIDs, and raw payload |
 | BLE GATT Profile | C3, C5, S3, DevKit | Read-only GATT service/characteristic enumeration after a BLE scan |
@@ -244,6 +249,14 @@ distributed.
 > The regulatory country is configured from Android Settings and enforced by
 > the firmware channel mask. All current ESP32 target builds advertise
 > `wps_pixie`; raw-frame injection uses target-appropriate wrapper flags.
+
+### Remote Mode and HTTP API
+
+1.1.0-beta.1 adds Wi-Fi Remote Mode (Access Point or Station), an authenticated
+HTTP API v1, Remote Handshake Capture, remote Wi-Fi scan, remote portal and
+visitor controls, and remote network-stop/device-reboot endpoints. The paired
+API key is stored encrypted on Android and only as a hash on the device.
+Network Mode and Remote Capture are disabled on ESP32-S2 builds.
 
 ### Captive-portal routing and custom DNS
 
@@ -602,6 +615,10 @@ Features are conditionally compiled based on the target board. Key flags set in 
 | `ARDUINO_USB_CDC_ON_BOOT` | C3, S2, S3, C5 | Native USB CDC/JTAG support; native-capable builds also listen on UART0 |
 | `CONFIG_ESP_WIFI_ENABLE_SNIFFER` | All | Enables promiscuous mode for packet capture |
 | `WPS_PIXIE_SUPPORTED` | All | Enables the raw WPS Pixie Dust registrar flow and `wps_pixie` capability |
+| `NRSUITE_ENABLE_NETWORK_MODE` | All except S2 | Enables Wi-Fi Remote Mode and the authenticated HTTP API |
+| `NRSUITE_ENABLE_REMOTE_CAPTURE` | All except S2 | Enables remote handshake and remote portal capture |
+| `NRSUITE_ENABLE_NRUGOCHI` | All except S2 | Enables NRuGochi capture support |
+| `NRSUITE_DEBUG_SERIAL` | `esp32-s3-debug` (test-only) | Enables USB CDC diagnostic logs; not part of the release matrix |
 
 ---
 
@@ -631,6 +648,7 @@ Short version:
 
 | Firmware version | App version | Protocol spec |
 |---|---|---|
+| v1.1.0-beta.1 | v1.1.0-beta.1 | v1.0 / proto_minor 4 (non-mesh); mesh protocol 1.1 is experimental |
 | v1.0.1 | v1.0.1 | v1.0 / proto_minor 2 (non-mesh); mesh protocol 1.1 is experimental |
 | v1.0.0 | v1.0.0 | v1.0 / proto_minor 2 (non-mesh); mesh protocol 1.1 is experimental |
 | v1.0.0-rc.2 | v1.0.0-rc.3 | v1.0 / proto_minor 2 (non-mesh); mesh protocol 1.1 is experimental |
